@@ -31,9 +31,11 @@ import { MetricsCollector } from "../telemetry/metrics.js";
 import { TelegramBotService } from "../telegram/bot.js";
 import type { TelegramControlHandlers } from "../telegram/commands.js";
 import {
+  aggregateDecisionSummaryAnalytics,
   filterDecisionHistorySummaries,
   formatDecisionHistorySummaryRows,
   summarizeDecisionHistory,
+  type DecisionSummaryAnalytics,
   type DecisionSummaryExportQuery,
   type DecisionSummaryExportRow,
   type DecisionHistorySummaryRow
@@ -364,6 +366,13 @@ export class AppRuntime {
     const fetchLimit = Math.min(2_000, Math.max(100, baseLimit * 5));
     const summaries = await this.getRecentDecisionSummaries(fetchLimit);
     return filterDecisionHistorySummaries(summaries, query);
+  }
+
+  async getDecisionSummaryAnalytics(
+    query: DecisionSummaryExportQuery = {}
+  ): Promise<DecisionSummaryAnalytics> {
+    const rows = await this.getRecentDecisionSummaryExport(query);
+    return aggregateDecisionSummaryAnalytics(rows);
   }
 
   getSafeConfigText(): string {

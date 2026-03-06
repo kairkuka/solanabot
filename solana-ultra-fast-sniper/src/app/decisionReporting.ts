@@ -26,6 +26,42 @@ export interface DecisionSummaryExportQuery {
 
 export type DecisionSummaryExportRow = DecisionHistorySummaryRow;
 
+export interface DecisionSummaryCountEntry {
+  value: string;
+  count: number;
+}
+
+export interface DecisionSummaryAnalytics {
+  totalRows: number;
+  countsByAction: Record<CandidateDecisionAction, number>;
+  countsByGatingOutcomeKind: Record<DecisionHistorySummaryRow["gatingOutcomeKind"], number>;
+  countsByBlockStage: Record<DecisionHistorySummaryRow["blockStage"], number>;
+  topPrimaryGatingReasons: Array<{ reason: string; count: number }>;
+  topHardFilterFlags: Array<{ flag: string; count: number }>;
+  topRiskFlags: Array<{ flag: string; count: number }>;
+  liquiditySemanticsDelta: {
+    positiveCount: number;
+    negativeCount: number;
+    zeroOrMissingCount: number;
+    averageDelta?: number | undefined;
+    minDelta?: number | undefined;
+    maxDelta?: number | undefined;
+  };
+}
+
+const ACTION_VALUES: CandidateDecisionAction[] = [
+  "rejected_hard",
+  "rejected_risk",
+  "executed",
+  "execution_failed"
+];
+const GATING_KIND_VALUES: DecisionHistorySummaryRow["gatingOutcomeKind"][] = [
+  "clear",
+  "caution_only",
+  "hard_block"
+];
+const BLOCK_STAGE_VALUES: DecisionHistorySummaryRow["blockStage"][] = ["none", "hard_filter", "risk"];
+
 function fallbackGatingKind(input: {
   action: CandidateDecisionAction;
   hardFilterFlags: string[];
@@ -180,6 +216,136 @@ export function filterDecisionHistorySummaries(
   }
 
   return filtered.slice(0, Math.max(0, query.limit));
+}
+
+function rankCountEntries(
+  counts: Map<string, number>,
+  limit: number
+): DecisionSummaryCountEntry[] {
+  return [...counts.entries()]
+    .sort((left, right) => {
+      const byCount = right[1] - left[1];
+      if (byCount !== 0) {
+        return byCount;
+      }
+      return left[0].localeCompare(right[0]);
+    })
+    .slice(0, Math.max(0, limit))
+    .map(([value, count]) => ({
+      value,
+      count
+    }));
+}
+
+export function aggregateDecisionSummaryAnalytics(
+  rows: DecisionSummaryExportRow[],
+  topLimit = 5
+): DecisionSummaryAnalytics {
+  const countsByAction: DecisionSummaryAnalytics["countsByAction"] = {
+    rejected_hard: 0,
+    rejected_risk: 0,
+    executed: 0,
+    execution_failed: 0
+  };
+  const countsByGatingOutcomeKind: DecisionSummaryAnalytics["countsByGatingOutcomeKind"] = {
+    clear: 0,
+    caution_only: 0,
+    hard_block: 0
+  };
+  const countsByBlockStage: DecisionSummaryAnalytics["countsByBlockStage"] = {
+    none: 0,
+    hard_filter: 0,
+    risk: 0
+  };
+
+  const reasonCounts = new Map<string, number>();
+  const hardFlagCounts = new Map<string, number>();
+  const riskFlagCounts = new Map<string, number>();
+
+  let positiveCount = 0;
+  let negativeCount = 0;
+  let zeroOrMissingCount = 0;
+  let sumDefinedDeltas = 0;
+  let definedDeltaCount = 0;
+  let minDelta: number | undefined;
+  let maxDelta: number | undefined;
+
+  for (const row of rows) {
+    countsByAction[row.action] += 1;
+    countsByGatingOutcomeKind[row.gatingOutcomeKind] += 1;
+    countsByBlockStage[row.blockStage] += 1;
+
+    if (row.primaryGatingReason) {
+      reasonCounts.set(row.primaryGatingReason, (reasonCounts.get(row.primaryGatingReason) ?? 0) + 1);
+    }
+
+    for (const flag of row.hardFilterFlags) {
+      hardFlagCounts.set(flag, (hardFlagCounts.get(flag) ?? 0) + 1);
+    }
+    for (const flag of row.riskFlags) {
+      riskFlagCounts.set(flag, (riskFlagCounts.get(flag) ?? 0) + 1);
+    }
+
+    const delta = row.liquiditySemanticsDelta;
+    if (delta === undefined || delta === 0) {
+      zeroOrMissingCount += 1;
+      if (delta === undefined) {
+        continue;
+      }
+    }
+
+    if (delta > 0) {
+      positiveCount += 1;
+    } else if (delta < 0) {
+      negativeCount += 1;
+    }
+
+    sumDefinedDeltas += delta;
+    definedDeltaCount += 1;
+    minDelta = minDelta === undefined ? delta : Math.min(minDelta, delta);
+    maxDelta = maxDelta === undefined ? delta : Math.max(maxDelta, delta);
+  }
+
+  for (const action of ACTION_VALUES) {
+    countsByAction[action] = countsByAction[action] ?? 0;
+  }
+  for (const kind of GATING_KIND_VALUES) {
+    countsByGatingOutcomeKind[kind] = countsByGatingOutcomeKind[kind] ?? 0;
+  }
+  for (const stage of BLOCK_STAGE_VALUES) {
+    countsByBlockStage[stage] = countsByBlockStage[stage] ?? 0;
+  }
+
+  const rankedReasons = rankCountEntries(reasonCounts, topLimit).map((entry) => ({
+    reason: entry.value,
+    count: entry.count
+  }));
+  const rankedHardFlags = rankCountEntries(hardFlagCounts, topLimit).map((entry) => ({
+    flag: entry.value,
+    count: entry.count
+  }));
+  const rankedRiskFlags = rankCountEntries(riskFlagCounts, topLimit).map((entry) => ({
+    flag: entry.value,
+    count: entry.count
+  }));
+
+  return {
+    totalRows: rows.length,
+    countsByAction,
+    countsByGatingOutcomeKind,
+    countsByBlockStage,
+    topPrimaryGatingReasons: rankedReasons,
+    topHardFilterFlags: rankedHardFlags,
+    topRiskFlags: rankedRiskFlags,
+    liquiditySemanticsDelta: {
+      positiveCount,
+      negativeCount,
+      zeroOrMissingCount,
+      averageDelta: definedDeltaCount > 0 ? sumDefinedDeltas / definedDeltaCount : undefined,
+      minDelta,
+      maxDelta
+    }
+  };
 }
 
 export function formatDecisionHistorySummaryRows(

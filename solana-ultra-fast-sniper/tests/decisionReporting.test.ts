@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  aggregateDecisionSummaryAnalytics,
   filterDecisionHistorySummaries,
   formatDecisionHistorySummaryRows,
   summarizeDecisionHistory,
@@ -437,5 +438,254 @@ describe("decision reporting", () => {
     expect(filtered[0]?.liquiditySemanticsDelta).toBe(-1.5);
     expect(filtered[0]?.gatingOutcomeKind).toBe("hard_block");
     expect(JSON.stringify(filtered[0])).not.toContain("rawLogs");
+  });
+
+  it("aggregates action counts correctly", () => {
+    const rows = summarizeDecisionHistory([
+      makeDecision({ action: "executed" }),
+      makeDecision({ action: "executed" }),
+      makeDecision({ action: "rejected_hard" }),
+      makeDecision({ action: "rejected_risk" }),
+      makeDecision({ action: "execution_failed" })
+    ]);
+
+    const analytics = aggregateDecisionSummaryAnalytics(rows);
+    expect(analytics.totalRows).toBe(5);
+    expect(analytics.countsByAction.executed).toBe(2);
+    expect(analytics.countsByAction.rejected_hard).toBe(1);
+    expect(analytics.countsByAction.rejected_risk).toBe(1);
+    expect(analytics.countsByAction.execution_failed).toBe(1);
+  });
+
+  it("aggregates gating outcome and block stage counts", () => {
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        action: "executed",
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: { hardFilterFlags: [], riskFlags: [] },
+          gatingOutcome: {
+            action: "executed",
+            kind: "clear",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      }),
+      makeDecision({
+        action: "executed",
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: { hardFilterFlags: ["liquidity_confidence_low"], riskFlags: [] },
+          gatingOutcome: {
+            action: "executed",
+            kind: "caution_only",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      }),
+      makeDecision({
+        action: "rejected_hard",
+        hardFilter: makeHardFilter({
+          passed: false,
+          reasons: [{ code: "duplicate_mint", message: "Mint already seen" }]
+        })
+      }),
+      makeDecision({
+        action: "rejected_risk",
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["Live block: divergent liquidity semantics with low confidence"]
+        })
+      })
+    ]);
+
+    const analytics = aggregateDecisionSummaryAnalytics(rows);
+    expect(analytics.countsByGatingOutcomeKind.clear).toBe(1);
+    expect(analytics.countsByGatingOutcomeKind.caution_only).toBe(1);
+    expect(analytics.countsByGatingOutcomeKind.hard_block).toBe(2);
+    expect(analytics.countsByBlockStage.none).toBe(2);
+    expect(analytics.countsByBlockStage.hard_filter).toBe(1);
+    expect(analytics.countsByBlockStage.risk).toBe(1);
+  });
+
+  it("ranks top gating reasons and flags", () => {
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        action: "rejected_risk",
+        hardFilter: makeHardFilter({
+          flags: ["liquidity_semantics_unavailable"]
+        }),
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["reason_a"],
+          flags: ["risk_flag_x", "risk_flag_y"]
+        }),
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: {
+            hardFilterFlags: ["liquidity_semantics_unavailable"],
+            riskFlags: ["risk_flag_x", "risk_flag_y"]
+          },
+          gatingOutcome: {
+            action: "rejected_risk",
+            kind: "hard_block",
+            blockStage: "risk",
+            blockReasons: [{ source: "risk", message: "reason_a" }]
+          }
+        }
+      }),
+      makeDecision({
+        action: "rejected_risk",
+        hardFilter: makeHardFilter({
+          flags: ["liquidity_semantics_unavailable"]
+        }),
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["reason_b"],
+          flags: ["risk_flag_x"]
+        }),
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: {
+            hardFilterFlags: ["liquidity_semantics_unavailable"],
+            riskFlags: ["risk_flag_x"]
+          },
+          gatingOutcome: {
+            action: "rejected_risk",
+            kind: "hard_block",
+            blockStage: "risk",
+            blockReasons: [{ source: "risk", message: "reason_b" }]
+          }
+        }
+      }),
+      makeDecision({
+        action: "rejected_risk",
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["reason_a"],
+          flags: ["risk_flag_z"]
+        }),
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: {
+            hardFilterFlags: [],
+            riskFlags: ["risk_flag_z"]
+          },
+          gatingOutcome: {
+            action: "rejected_risk",
+            kind: "hard_block",
+            blockStage: "risk",
+            blockReasons: [{ source: "risk", message: "reason_a" }]
+          }
+        }
+      })
+    ]);
+
+    const analytics = aggregateDecisionSummaryAnalytics(rows, 3);
+    expect(analytics.topPrimaryGatingReasons[0]).toEqual({ reason: "reason_a", count: 2 });
+    expect(analytics.topHardFilterFlags[0]).toEqual({
+      flag: "liquidity_semantics_unavailable",
+      count: 2
+    });
+    expect(analytics.topRiskFlags[0]).toEqual({ flag: "risk_flag_x", count: 2 });
+  });
+
+  it("computes liquidity semantics delta stats with missing values handled gracefully", () => {
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        score: makeScore({
+          liquiditySemanticsAdjustment: 2
+        })
+      }),
+      makeDecision({
+        score: makeScore({
+          liquiditySemanticsAdjustment: -1.5
+        })
+      }),
+      makeDecision({
+        score: makeScore({
+          liquiditySemanticsAdjustment: 0
+        })
+      }),
+      makeDecision({
+        score: undefined
+      })
+    ]);
+
+    const analytics = aggregateDecisionSummaryAnalytics(rows);
+    expect(analytics.liquiditySemanticsDelta.positiveCount).toBe(1);
+    expect(analytics.liquiditySemanticsDelta.negativeCount).toBe(1);
+    expect(analytics.liquiditySemanticsDelta.zeroOrMissingCount).toBe(2);
+    expect(analytics.liquiditySemanticsDelta.averageDelta).toBeCloseTo(0.1666666);
+    expect(analytics.liquiditySemanticsDelta.minDelta).toBe(-1.5);
+    expect(analytics.liquiditySemanticsDelta.maxDelta).toBe(2);
+  });
+
+  it("aggregates filtered subsets deterministically", () => {
+    const now = Date.now();
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        action: "rejected_risk",
+        candidate: makeCandidate({ mint: "MintA11111111111111111111111111111111111111" }),
+        decidedAt: now - 2_000,
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["reason_a"]
+        }),
+        score: makeScore({
+          liquiditySemanticsAdjustment: -3
+        })
+      }),
+      makeDecision({
+        action: "executed",
+        candidate: makeCandidate({ mint: "MintA11111111111111111111111111111111111111" }),
+        decidedAt: now - 500,
+        score: makeScore({
+          liquiditySemanticsAdjustment: 1.5
+        }),
+        policyExplainability: {
+          scoringAdjustments: {
+            liquiditySemanticsDelta: 1.5
+          },
+          riskSignals: {
+            hardFilterFlags: [],
+            riskFlags: []
+          },
+          gatingOutcome: {
+            action: "executed",
+            kind: "clear",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      }),
+      makeDecision({
+        action: "rejected_hard",
+        candidate: makeCandidate({ mint: "MintB11111111111111111111111111111111111111" }),
+        decidedAt: now - 100,
+        hardFilter: makeHardFilter({
+          passed: false,
+          reasons: [{ code: "duplicate_mint", message: "duplicate" }]
+        })
+      })
+    ]);
+
+    const filtered = filterDecisionHistorySummaries(rows, {
+      mint: "MintA11111111111111111111111111111111111111",
+      decidedAtFrom: now - 10_000,
+      decidedAtTo: now - 100,
+      action: ["rejected_risk", "executed"]
+    });
+    const analytics = aggregateDecisionSummaryAnalytics(filtered);
+
+    expect(analytics.totalRows).toBe(2);
+    expect(analytics.countsByAction.rejected_risk).toBe(1);
+    expect(analytics.countsByAction.executed).toBe(1);
+    expect(analytics.countsByAction.rejected_hard).toBe(0);
+    expect(analytics.liquiditySemanticsDelta.positiveCount).toBe(1);
+    expect(analytics.liquiditySemanticsDelta.negativeCount).toBe(1);
+    expect(JSON.stringify(analytics)).not.toContain("rawLogs");
   });
 });
