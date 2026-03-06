@@ -412,7 +412,10 @@ export class AppRuntime {
       pnl: async () => this.getPnlText(),
       lastCandidates: async () => this.getLastCandidatesText(),
       health: async () => JSON.stringify(await this.getHealthSnapshot()),
-      configSafe: async () => this.getSafeConfigText()
+      configSafe: async () => this.getSafeConfigText(),
+      decisionAnalytics: async (query) => this.getDecisionSummaryAnalyticsText(query),
+      decisionExport: async (query) =>
+        formatDecisionHistorySummaryRows(await this.getRecentDecisionSummaryExport(query))
     };
   }
 }
