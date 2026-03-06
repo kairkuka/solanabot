@@ -27,6 +27,18 @@ interface QueryParseResult {
   errors: string[];
 }
 
+const DECISION_COMMAND_HELP_LINES = [
+  "Decision commands:",
+  "/decision_analytics",
+  "/decision_analytics action=rejected_risk",
+  "/decision_export limit=10",
+  "/decision_export action=executed,rejected_risk block=risk"
+] as const;
+
+export function buildDecisionCommandsHelpText(): string {
+  return DECISION_COMMAND_HELP_LINES.join("\n");
+}
+
 function isAuthorized(ctx: Context, allowedChatIds: Set<number>): boolean {
   const chatId = ctx.chat?.id;
   if (!chatId) {
@@ -221,7 +233,12 @@ export function registerCommands(
   });
 
   bot.start(async (ctx) => {
-    await ctx.reply(await handlers.status());
+    const status = await handlers.status();
+    await ctx.reply([status, buildDecisionCommandsHelpText()].join("\n\n"));
+  });
+
+  bot.command("help", async (ctx) => {
+    await ctx.reply(buildDecisionCommandsHelpText());
   });
 
   bot.command("status", async (ctx) => {

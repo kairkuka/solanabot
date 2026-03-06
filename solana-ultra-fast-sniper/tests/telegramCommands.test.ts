@@ -3,6 +3,7 @@ import pino from "pino";
 import { formatDecisionHistorySummaryRows, summarizeDecisionHistory } from "../src/app/decisionReporting.js";
 import type { CandidateDecisionRecord, CandidateToken, HardFilterResult } from "../src/core/types.js";
 import {
+  buildDecisionCommandsHelpText,
   buildDecisionCommandReply,
   parseDecisionSummaryExportQuery,
   registerCommands,
@@ -259,6 +260,49 @@ describe("telegram decision command registration flow", () => {
 
     expect(bot.hasCommand("decision_analytics")).toBe(true);
     expect(bot.hasCommand("decision_export")).toBe(true);
+    expect(bot.hasCommand("help")).toBe(true);
+  });
+
+  it("exposes decision command docs in /start output", async () => {
+    const bot = new FakeTelegramBot();
+    registerCommands(
+      bot as unknown as Parameters<typeof registerCommands>[0],
+      createTelegramHandlers({
+        status: async () => "status=ok"
+      }),
+      [42],
+      pino({ level: "silent" })
+    );
+
+    const replies = await bot.dispatchCommand({
+      text: "/start",
+      chatId: 42
+    });
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("status=ok");
+    expect(replies[0]).toContain("/decision_analytics");
+    expect(replies[0]).toContain("/decision_analytics action=rejected_risk");
+    expect(replies[0]).toContain("/decision_export limit=10");
+    expect(replies[0]).toContain("/decision_export action=executed,rejected_risk block=risk");
+  });
+
+  it("returns compact decision command docs via /help", async () => {
+    const bot = new FakeTelegramBot();
+    registerCommands(
+      bot as unknown as Parameters<typeof registerCommands>[0],
+      createTelegramHandlers(),
+      [42],
+      pino({ level: "silent" })
+    );
+
+    const replies = await bot.dispatchCommand({
+      text: "/help",
+      chatId: 42
+    });
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toBe(buildDecisionCommandsHelpText());
   });
 
   it("executes /decision_analytics using parsed filters and returns compact multiline text", async () => {
