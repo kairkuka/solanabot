@@ -225,13 +225,55 @@ export interface LatencySample {
   recordedAt: number;
 }
 
+export type CandidateDecisionAction =
+  | "rejected_hard"
+  | "rejected_risk"
+  | "executed"
+  | "execution_failed";
+
+export interface PolicyBlockReason {
+  source: "hard_filter" | "risk";
+  code?: HardFilterReason["code"] | undefined;
+  message: string;
+}
+
+export interface PolicyExplainabilityLiquiditySemantics {
+  normalizedLiquiditySol?: number | undefined;
+  declaredLaunchLiquiditySol?: number | undefined;
+  observedReserveLiquiditySol?: number | undefined;
+  liquiditySignalKind: LiquiditySignalKind;
+  signalAgreement: LiquiditySignalAgreement;
+  confidence: LiquiditySignalConfidence;
+  launchMechanism: LaunchMechanismType;
+  poolMechanism: PoolMechanismType;
+}
+
+export interface PolicyExplainabilitySnapshot {
+  liquiditySemantics?: PolicyExplainabilityLiquiditySemantics | undefined;
+  scoringAdjustments: {
+    liquiditySemanticsDelta?: number | undefined;
+    totalScore?: number | undefined;
+  };
+  riskSignals: {
+    hardFilterFlags: string[];
+    riskFlags: string[];
+  };
+  gatingOutcome: {
+    action: CandidateDecisionAction;
+    kind: "clear" | "caution_only" | "hard_block";
+    blockStage: "none" | "hard_filter" | "risk";
+    blockReasons: PolicyBlockReason[];
+  };
+}
+
 export interface CandidateDecisionRecord {
   candidate: CandidateToken;
   enrichment?: EnrichmentSnapshot | undefined;
   hardFilter: HardFilterResult;
   score?: ScoreBreakdown | undefined;
   risk?: RiskDecision | undefined;
-  action: "rejected_hard" | "rejected_risk" | "executed" | "execution_failed";
+  action: CandidateDecisionAction;
+  policyExplainability?: PolicyExplainabilitySnapshot | undefined;
   decidedAt: number;
 }
 

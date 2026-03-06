@@ -28,6 +28,7 @@ import { CandidatesRepo } from "../storage/repositories/candidatesRepo.js";
 import { PositionsRepo } from "../storage/repositories/positionsRepo.js";
 import { LatencyTracker } from "../telemetry/latency.js";
 import { MetricsCollector } from "../telemetry/metrics.js";
+import { buildPolicyExplainabilitySnapshot } from "./policyExplainability.js";
 
 class ExecutionQueue {
   private readonly queue: Array<() => Promise<void>> = [];
@@ -188,11 +189,17 @@ export class StrategyPipeline {
     }
 
     if (!hardFilter.passed) {
+      const action: CandidateDecisionRecord["action"] = "rejected_hard";
       const decision: CandidateDecisionRecord = {
         candidate: workingCandidate,
         enrichment,
         hardFilter,
-        action: "rejected_hard",
+        action,
+        policyExplainability: buildPolicyExplainabilitySnapshot({
+          action,
+          hardFilter,
+          liquiditySemantics
+        }),
         decidedAt: Date.now()
       };
 
@@ -324,13 +331,21 @@ export class StrategyPipeline {
         },
         "Candidate blocked before execution"
       );
+      const action: CandidateDecisionRecord["action"] = "rejected_risk";
       const decision: CandidateDecisionRecord = {
         candidate: workingCandidate,
         enrichment,
         hardFilter,
         score,
         risk,
-        action: "rejected_risk",
+        action,
+        policyExplainability: buildPolicyExplainabilitySnapshot({
+          action,
+          hardFilter,
+          score,
+          risk,
+          liquiditySemantics
+        }),
         decidedAt: Date.now()
       };
 
@@ -370,6 +385,13 @@ export class StrategyPipeline {
         score,
         risk,
         action,
+        policyExplainability: buildPolicyExplainabilitySnapshot({
+          action,
+          hardFilter,
+          score,
+          risk,
+          liquiditySemantics
+        }),
         decidedAt: Date.now()
       };
       await this.deps.candidatesRepo.saveDecision(decision);
