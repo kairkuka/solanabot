@@ -1,63 +1,102 @@
 import type { Logger } from "pino";
-import type { Connection, Logs } from "@solana/web3.js";
+import { PublicKey, type Connection, type Logs } from "@solana/web3.js";
 import type { CandidateToken } from "../core/types.js";
-import type { WatchedProgram } from "./programRegistry.js";
-import {
-  type LaunchEventParser,
-  type RawLaunchInput,
-  buildFallbackCandidate
-} from "./candidateParser.js";
+import { resolveLaunchCandidate } from "./adapterResolver.js";
+import { buildRawEventRef, type RawLaunchEvent } from "./adapterTypes.js";
+import type { FallbackLaunchParser } from "./candidateParser.js";
+import { collectWatchedProgramIds, type LaunchSourceRegistry } from "./programRegistry.js";
 
 export type CandidateSink = (candidate: CandidateToken) => Promise<void>;
+
+interface SubscribedProgram {
+  id: string;
+  key: PublicKey;
+}
 
 export class SubscriptionService {
   private readonly listeners: number[] = [];
 
   constructor(
     private readonly connection: Connection,
-    private readonly watchedPrograms: WatchedProgram[],
-    private readonly parserRegistry: Map<string, LaunchEventParser>,
+    private readonly registry: LaunchSourceRegistry,
+    private readonly fallbackParser: FallbackLaunchParser,
     private readonly sink: CandidateSink,
     private readonly logger: Logger
   ) {}
 
   async start(): Promise<void> {
-    if (this.watchedPrograms.length === 0) {
-      this.logger.warn("No WATCHED_PROGRAMS configured. Websocket detection is idle.");
+    const programs = this.resolvePrograms();
+
+    if (programs.length === 0) {
+      this.logger.warn("No source adapters configured. Websocket detection is idle.");
       return;
     }
 
-    for (const watched of this.watchedPrograms) {
-      const parser = this.parserRegistry.get(watched.parserId);
-      if (!parser) {
-        this.logger.error({ parserId: watched.parserId }, "Missing parser for watched program");
-        continue;
-      }
-
+    for (const program of programs) {
       const subscriptionId = this.connection.onLogs(
-        watched.programId,
+        program.key,
         async (logInfo: Logs, context) => {
-          const rawInput: RawLaunchInput = {
-            programId: watched.programId.toBase58(),
+          const receivedAt = Date.now();
+          const rawEvent: RawLaunchEvent = {
+            programId: program.id,
             signature: logInfo.signature,
             slot: context.slot,
-            logs: logInfo.logs,
             err: logInfo.err,
-            receivedAt: Date.now()
+            logs: logInfo.logs,
+            receivedAt,
+            rawEventRef: buildRawEventRef({
+              programId: program.id,
+              signature: logInfo.signature,
+              slot: context.slot,
+              err: logInfo.err,
+              logs: logInfo.logs
+            })
           };
 
+          this.logger.debug(
+            {
+              signature: rawEvent.signature,
+              slot: rawEvent.slot,
+              programId: rawEvent.programId
+            },
+            "Incoming subscription event"
+          );
+
           try {
-            const parsed = parser.parse(rawInput);
-            const candidate = parsed.candidate ?? buildFallbackCandidate(rawInput, parsed);
-            await this.sink(candidate);
+            const resolved = await resolveLaunchCandidate({
+              rawEvent,
+              registry: this.registry,
+              fallbackParser: this.fallbackParser
+            });
+
+            const logPayload = {
+              signature: resolved.trace.signature,
+              slot: resolved.trace.slot,
+              programId: resolved.trace.programId,
+              matchedAdapterIds: resolved.trace.matchedAdapterIds,
+              attemptedAdapterIds: resolved.trace.attemptedAdapterIds,
+              selectedAdapterId: resolved.trace.selectedAdapterId,
+              fallbackUsed: resolved.trace.fallbackUsed,
+              warnings: resolved.trace.warnings,
+              parseFailures: resolved.trace.failures
+            };
+
+            if (resolved.trace.fallbackUsed || resolved.trace.failures.length > 0) {
+              this.logger.warn(logPayload, "Event parsed with fallback or adapter failures");
+            } else {
+              this.logger.info(logPayload, "Event parsed by source adapter");
+            }
+
+            await this.sink(resolved.candidate);
           } catch (error) {
             this.logger.error(
               {
                 err: error,
-                signature: rawInput.signature,
-                programId: rawInput.programId
+                signature: rawEvent.signature,
+                slot: rawEvent.slot,
+                programId: rawEvent.programId
               },
-              "Failed to parse subscription event"
+              "Failed to resolve candidate from subscription event"
             );
           }
         },
@@ -67,9 +106,11 @@ export class SubscriptionService {
       this.listeners.push(subscriptionId);
       this.logger.info(
         {
-          programId: watched.programId.toBase58(),
-          parserId: watched.parserId,
-          subscriptionId
+          programId: program.id,
+          subscriptionId,
+          adapters: this.registry
+            .getAdaptersForProgram(program.id)
+            .map((adapter) => adapter.sourceId)
         },
         "Subscribed to program logs"
       );
@@ -87,5 +128,29 @@ export class SubscriptionService {
       })
     );
     this.listeners.length = 0;
+  }
+
+  private resolvePrograms(): SubscribedProgram[] {
+    const programIds = collectWatchedProgramIds(this.registry);
+    const programs: SubscribedProgram[] = [];
+
+    for (const programId of programIds) {
+      try {
+        programs.push({
+          id: programId,
+          key: new PublicKey(programId)
+        });
+      } catch (error) {
+        this.logger.error(
+          {
+            err: error,
+            programId
+          },
+          "Invalid program id in source registry"
+        );
+      }
+    }
+
+    return programs;
   }
 }

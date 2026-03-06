@@ -55,7 +55,11 @@ Required base values:
 
 Optional but recommended:
 
-- `WATCHED_PROGRAMS` as comma-separated `programId:parserId`
+- `WATCHED_PROGRAMS` as comma-separated source declarations:
+  - `sourceId@programId`
+  - `sourceId@programId1|programId2`
+  - legacy: `programId:sourceId`
+  - supported `sourceId`: `example_launchpad_v1`, `example_bonding_curve_v1`
 - `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_CHAT_IDS`
 - `STORAGE_BACKEND=jsonl|sqlite`
 

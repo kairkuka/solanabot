@@ -5,8 +5,10 @@ import type { AppConfig } from "../config/schema.js";
 import { createLogger } from "../core/logger.js";
 import type { HealthSnapshot, Position, TradeMode } from "../core/types.js";
 import { createSolanaConnections } from "../blockchain/connection.js";
-import { GenericLogParser } from "../blockchain/candidateParser.js";
-import { buildProgramRegistry } from "../blockchain/programRegistry.js";
+import {
+  buildFallbackParser,
+  buildLaunchSourceRegistry
+} from "../blockchain/programRegistry.js";
 import { SubscriptionService } from "../blockchain/subscriptions.js";
 import { RpcBroadcaster } from "../execution/broadcaster.js";
 import { TradeExecutor } from "../execution/executor.js";
@@ -165,12 +167,12 @@ export class AppRuntime {
       minScoreToTrade: 60
     });
 
-    const watchedPrograms = buildProgramRegistry(config);
-    const parserRegistry = new Map([["generic_v1", new GenericLogParser()]]);
+    const sourceRegistry = buildLaunchSourceRegistry(config);
+    const fallbackParser = buildFallbackParser();
     this.subscriptions = new SubscriptionService(
       this.connections.primary,
-      watchedPrograms,
-      parserRegistry,
+      sourceRegistry,
+      fallbackParser,
       async (candidate) => this.pipeline.ingest(candidate),
       this.logger
     );
