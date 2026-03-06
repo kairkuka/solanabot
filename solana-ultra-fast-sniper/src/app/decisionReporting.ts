@@ -14,6 +14,18 @@ export interface DecisionHistorySummaryRow {
   decidedAt: number;
 }
 
+export interface DecisionSummaryExportQuery {
+  action?: CandidateDecisionAction | CandidateDecisionAction[] | undefined;
+  gatingOutcomeKind?: DecisionHistorySummaryRow["gatingOutcomeKind"] | DecisionHistorySummaryRow["gatingOutcomeKind"][] | undefined;
+  blockStage?: DecisionHistorySummaryRow["blockStage"] | DecisionHistorySummaryRow["blockStage"][] | undefined;
+  mint?: string | string[] | undefined;
+  decidedAtFrom?: number | undefined;
+  decidedAtTo?: number | undefined;
+  limit?: number | undefined;
+}
+
+export type DecisionSummaryExportRow = DecisionHistorySummaryRow;
+
 function fallbackGatingKind(input: {
   action: CandidateDecisionAction;
   hardFilterFlags: string[];
@@ -95,6 +107,79 @@ export function summarizeDecisionHistory(
   records: CandidateDecisionRecord[]
 ): DecisionHistorySummaryRow[] {
   return records.map((record) => toDecisionHistorySummaryRow(record));
+}
+
+function matchesOptionalFilter<T extends string>(
+  value: T,
+  filter: T | T[] | undefined
+): boolean {
+  if (filter === undefined) {
+    return true;
+  }
+
+  const allowedValues = Array.isArray(filter) ? filter : [filter];
+  return allowedValues.includes(value);
+}
+
+function matchesOptionalMint(
+  mint: string,
+  filter: string | string[] | undefined
+): boolean {
+  if (filter === undefined) {
+    return true;
+  }
+
+  const allowedMints = Array.isArray(filter) ? filter : [filter];
+  return allowedMints.includes(mint);
+}
+
+function matchesTimeWindow(
+  decidedAt: number,
+  from: number | undefined,
+  to: number | undefined
+): boolean {
+  if (from !== undefined && decidedAt < from) {
+    return false;
+  }
+  if (to !== undefined && decidedAt > to) {
+    return false;
+  }
+  return true;
+}
+
+export function filterDecisionHistorySummaries(
+  rows: DecisionHistorySummaryRow[],
+  query: DecisionSummaryExportQuery = {}
+): DecisionSummaryExportRow[] {
+  const filtered = rows.filter((row) => {
+    if (!matchesOptionalFilter(row.action, query.action)) {
+      return false;
+    }
+
+    if (!matchesOptionalFilter(row.gatingOutcomeKind, query.gatingOutcomeKind)) {
+      return false;
+    }
+
+    if (!matchesOptionalFilter(row.blockStage, query.blockStage)) {
+      return false;
+    }
+
+    if (!matchesOptionalMint(row.mint, query.mint)) {
+      return false;
+    }
+
+    if (!matchesTimeWindow(row.decidedAt, query.decidedAtFrom, query.decidedAtTo)) {
+      return false;
+    }
+
+    return true;
+  });
+
+  if (query.limit === undefined) {
+    return filtered;
+  }
+
+  return filtered.slice(0, Math.max(0, query.limit));
 }
 
 export function formatDecisionHistorySummaryRows(

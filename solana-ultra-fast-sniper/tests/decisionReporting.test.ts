@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  filterDecisionHistorySummaries,
   formatDecisionHistorySummaryRows,
   summarizeDecisionHistory,
   toDecisionHistorySummaryRow
@@ -249,5 +250,192 @@ describe("decision reporting", () => {
     expect(text).toContain("cand_1");
     expect(text).toContain("action=rejected_risk");
     expect(text).not.toContain("rawLogs");
+  });
+
+  it("filters summaries by action", () => {
+    const now = Date.now();
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        action: "executed",
+        decidedAt: now
+      }),
+      makeDecision({
+        action: "rejected_hard",
+        decidedAt: now - 1_000,
+        hardFilter: makeHardFilter({
+          passed: false,
+          reasons: [
+            {
+              code: "duplicate_mint",
+              message: "Mint already seen in this storage backend"
+            }
+          ]
+        })
+      })
+    ]);
+
+    const filtered = filterDecisionHistorySummaries(rows, {
+      action: "rejected_hard"
+    });
+
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.action).toBe("rejected_hard");
+  });
+
+  it("filters summaries by gating outcome kind", () => {
+    const now = Date.now();
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        action: "executed",
+        decidedAt: now,
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: {
+            hardFilterFlags: ["liquidity_signal_divergent"],
+            riskFlags: []
+          },
+          gatingOutcome: {
+            action: "executed",
+            kind: "caution_only",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      }),
+      makeDecision({
+        action: "executed",
+        decidedAt: now - 1_000,
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: {
+            hardFilterFlags: [],
+            riskFlags: []
+          },
+          gatingOutcome: {
+            action: "executed",
+            kind: "clear",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      })
+    ]);
+
+    const filtered = filterDecisionHistorySummaries(rows, {
+      gatingOutcomeKind: "caution_only"
+    });
+
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.gatingOutcomeKind).toBe("caution_only");
+  });
+
+  it("filters summaries by mint", () => {
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        candidate: makeCandidate({
+          candidateId: "cand_a",
+          mint: "MintAAA11111111111111111111111111111111111"
+        })
+      }),
+      makeDecision({
+        candidate: makeCandidate({
+          candidateId: "cand_b",
+          mint: "MintBBB11111111111111111111111111111111111"
+        })
+      })
+    ]);
+
+    const filtered = filterDecisionHistorySummaries(rows, {
+      mint: "MintBBB11111111111111111111111111111111111"
+    });
+
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.candidateId).toBe("cand_b");
+  });
+
+  it("filters summaries by time window", () => {
+    const now = Date.now();
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        candidate: makeCandidate({
+          candidateId: "cand_recent"
+        }),
+        decidedAt: now
+      }),
+      makeDecision({
+        candidate: makeCandidate({
+          candidateId: "cand_old"
+        }),
+        decidedAt: now - 120_000
+      })
+    ]);
+
+    const filtered = filterDecisionHistorySummaries(rows, {
+      decidedAtFrom: now - 10_000
+    });
+
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.candidateId).toBe("cand_recent");
+  });
+
+  it("applies combined filters and supports legacy records", () => {
+    const now = Date.now();
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        candidate: makeCandidate({
+          candidateId: "cand_match",
+          mint: "MintMATCH111111111111111111111111111111111"
+        }),
+        action: "rejected_risk",
+        decidedAt: now - 2_000,
+        score: makeScore({
+          totalScore: 54,
+          liquiditySemanticsAdjustment: -1.5
+        }),
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["Score 54.00 below threshold 60.00"]
+        }),
+        policyExplainability: undefined
+      }),
+      makeDecision({
+        candidate: makeCandidate({
+          candidateId: "cand_other",
+          mint: "MintOTHER111111111111111111111111111111111"
+        }),
+        action: "executed",
+        decidedAt: now,
+        policyExplainability: {
+          scoringAdjustments: {
+            totalScore: 66
+          },
+          riskSignals: {
+            hardFilterFlags: [],
+            riskFlags: []
+          },
+          gatingOutcome: {
+            action: "executed",
+            kind: "clear",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      })
+    ]);
+
+    const filtered = filterDecisionHistorySummaries(rows, {
+      action: "rejected_risk",
+      blockStage: "risk",
+      mint: "MintMATCH111111111111111111111111111111111",
+      decidedAtFrom: now - 10_000,
+      decidedAtTo: now - 1_000,
+      limit: 5
+    });
+
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.candidateId).toBe("cand_match");
+    expect(filtered[0]?.liquiditySemanticsDelta).toBe(-1.5);
+    expect(filtered[0]?.gatingOutcomeKind).toBe("hard_block");
+    expect(JSON.stringify(filtered[0])).not.toContain("rawLogs");
   });
 });
