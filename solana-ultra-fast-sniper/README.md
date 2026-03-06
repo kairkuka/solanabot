@@ -59,7 +59,7 @@ Optional but recommended:
   - `sourceId@programId`
   - `sourceId@programId1|programId2`
   - legacy: `programId:sourceId`
-  - supported `sourceId`: `example_launchpad_v1`, `example_bonding_curve_v1`
+  - supported `sourceId`: `pump_style_v1`, `example_launchpad_v1`, `example_bonding_curve_v1`
 - `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_CHAT_IDS`
 - `STORAGE_BACKEND=jsonl|sqlite`
 

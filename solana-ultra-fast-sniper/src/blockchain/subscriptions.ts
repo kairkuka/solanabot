@@ -77,6 +77,10 @@ export class SubscriptionService {
               attemptedAdapterIds: resolved.trace.attemptedAdapterIds,
               selectedAdapterId: resolved.trace.selectedAdapterId,
               fallbackUsed: resolved.trace.fallbackUsed,
+              extractedMint: resolved.candidate.mint,
+              extractedCreator: resolved.candidate.creator,
+              extractedLiquiditySol: resolved.candidate.initialLiquiditySol,
+              extractedMigrationState: resolved.candidate.migrationState,
               warnings: resolved.trace.warnings,
               parseFailures: resolved.trace.failures
             };

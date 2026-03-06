@@ -6,6 +6,7 @@ import type {
   RawLaunchEvent,
   SubscriptionEventContext
 } from "./adapterTypes.js";
+import { createPumpStyleAdapter } from "./adapters/pumpStyleAdapter.js";
 import {
   ExampleBondingCurveParser,
   ExampleLaunchpadParser,
@@ -109,6 +110,7 @@ function createExampleBondingCurveAdapter(sourceId: string, programIds: string[]
 }
 
 const sourceFactories: Record<string, SourceFactory> = {
+  pump_style_v1: createPumpStyleAdapter,
   example_launchpad_v1: createExampleLaunchpadAdapter,
   example_bonding_curve_v1: createExampleBondingCurveAdapter
 };
