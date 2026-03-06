@@ -11,6 +11,8 @@
     "dev": "tsx src/scripts/dev.ts",
     "replay": "tsx src/scripts/replay.ts",
     "status": "tsx src/scripts/status.ts",
+    "decision:analytics": "tsx src/scripts/decision-analytics.ts",
+    "decision:export": "tsx src/scripts/decision-export.ts",
     "test": "vitest run"
   },
   "dependencies": {
