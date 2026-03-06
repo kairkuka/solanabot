@@ -1,4 +1,4 @@
-export type ReaderDataSource = "chain" | "unavailable";
+export type ReaderDataSource = "chain" | "source_logs" | "unavailable";
 export type ReaderResultStatus = "complete" | "bounded" | "partial" | "unavailable";
 
 export interface ReaderResultMetadata {
@@ -39,4 +39,33 @@ export interface EarlyBuyerReadInput {
   mint: string;
   maxSignatures?: number | undefined;
   maxParsedTransactions?: number | undefined;
+}
+
+export interface LiquidityReserveObservation {
+  account?: string | undefined;
+  amountAtomic?: bigint | undefined;
+  amountSol?: number | undefined;
+  source: ReaderDataSource;
+  unit: "atomic" | "sol";
+}
+
+export interface LiquidityPoolSnapshot {
+  mint: string;
+  sourceId?: string | undefined;
+  sourceProgram?: string | undefined;
+  recognizedPool: boolean;
+  poolAddress?: string | undefined;
+  liquiditySol?: number | undefined;
+  baseReserve?: LiquidityReserveObservation | undefined;
+  quoteReserve?: LiquidityReserveObservation | undefined;
+  metadata: ReaderResultMetadata;
+}
+
+export interface LiquidityReadInput {
+  mint: string;
+  sourceId?: string | undefined;
+  sourceProgram?: string | undefined;
+  tags?: string[] | undefined;
+  rawLogs?: string[] | undefined;
+  contextId?: string | undefined;
 }

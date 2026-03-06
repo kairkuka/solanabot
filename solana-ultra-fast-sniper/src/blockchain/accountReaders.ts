@@ -4,10 +4,13 @@ import type {
   BuyerActivitySnapshot,
   EarlyBuyerReadInput,
   HolderDistributionSnapshot,
+  LiquidityPoolSnapshot,
+  LiquidityReadInput,
   ReaderResultMetadata,
   ReaderResultStatus,
   TokenMarketSnapshot
 } from "./readers/types.js";
+import { decodeSourceAwareLiquiditySnapshot } from "./readers/liquidity/registry.js";
 
 const DEFAULT_CACHE_TTL_MS = 2_500;
 const DEFAULT_NEGATIVE_RESULT_TTL_MS = 300;
@@ -25,6 +28,9 @@ export interface AccountReaderRpc {
   getTokenLargestAccounts(
     ...args: Parameters<Connection["getTokenLargestAccounts"]>
   ): ReturnType<Connection["getTokenLargestAccounts"]>;
+  getTokenAccountBalance(
+    ...args: Parameters<Connection["getTokenAccountBalance"]>
+  ): ReturnType<Connection["getTokenAccountBalance"]>;
   getSignaturesForAddress(
     ...args: Parameters<Connection["getSignaturesForAddress"]>
   ): ReturnType<Connection["getSignaturesForAddress"]>;
@@ -82,6 +88,22 @@ function uniqueWarnings(warnings: string[]): string[] {
 
 function buildCacheKey(prefix: string, mint: string, suffix?: string): string {
   return suffix ? `${prefix}:${mint}:${suffix}` : `${prefix}:${mint}`;
+}
+
+function resolveSourceIdFromTags(tags: string[] | undefined): string | undefined {
+  const sourceTag = tags?.find((tag) => tag.startsWith("source:"));
+  if (!sourceTag) {
+    return undefined;
+  }
+  const value = sourceTag.slice("source:".length).trim();
+  return value.length > 0 ? value : undefined;
+}
+
+function buildLiquidityIdentity(input: LiquidityReadInput): string {
+  const sourceId = input.sourceId ?? resolveSourceIdFromTags(input.tags) ?? "unknown_source";
+  const sourceProgram = input.sourceProgram ?? "unknown_program";
+  const contextId = input.contextId ?? "no_context";
+  return `${sourceId}:${sourceProgram}:${contextId}`;
 }
 
 function buildMetadata(input: {
@@ -142,6 +164,39 @@ function cloneMarketSnapshot(snapshot: TokenMarketSnapshot, cached: boolean): To
     supply: snapshot.supply,
     holderCount: snapshot.holderCount,
     top10HolderPct: snapshot.top10HolderPct,
+    metadata: cloneMetadata(snapshot.metadata, cached)
+  };
+}
+
+function cloneLiquiditySnapshot(
+  snapshot: LiquidityPoolSnapshot,
+  cached: boolean
+): LiquidityPoolSnapshot {
+  return {
+    mint: snapshot.mint,
+    sourceId: snapshot.sourceId,
+    sourceProgram: snapshot.sourceProgram,
+    recognizedPool: snapshot.recognizedPool,
+    poolAddress: snapshot.poolAddress,
+    liquiditySol: snapshot.liquiditySol,
+    baseReserve: snapshot.baseReserve
+      ? {
+          account: snapshot.baseReserve.account,
+          amountAtomic: snapshot.baseReserve.amountAtomic,
+          amountSol: snapshot.baseReserve.amountSol,
+          source: snapshot.baseReserve.source,
+          unit: snapshot.baseReserve.unit
+        }
+      : undefined,
+    quoteReserve: snapshot.quoteReserve
+      ? {
+          account: snapshot.quoteReserve.account,
+          amountAtomic: snapshot.quoteReserve.amountAtomic,
+          amountSol: snapshot.quoteReserve.amountSol,
+          source: snapshot.quoteReserve.source,
+          unit: snapshot.quoteReserve.unit
+        }
+      : undefined,
     metadata: cloneMetadata(snapshot.metadata, cached)
   };
 }
@@ -507,6 +562,68 @@ export class AccountReaders {
     });
   }
 
+  async getLiquidityPoolSnapshot(input: LiquidityReadInput): Promise<LiquidityPoolSnapshot | undefined> {
+    const normalizedSourceId = input.sourceId ?? resolveSourceIdFromTags(input.tags);
+    const normalizedInput: LiquidityReadInput = {
+      ...input,
+      sourceId: normalizedSourceId
+    };
+
+    const identity = buildLiquidityIdentity(normalizedInput);
+    const cacheKey = buildCacheKey("liquidity_snapshot", input.mint, identity);
+    const cached = this.cache.get(cacheKey) as LiquidityPoolSnapshot | undefined;
+    if (cached) {
+      return cloneLiquiditySnapshot(cached, true);
+    }
+
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as LiquidityPoolSnapshot | undefined;
+      if (secondCacheHit) {
+        return cloneLiquiditySnapshot(secondCacheHit, true);
+      }
+
+      try {
+        const decoded = await decodeSourceAwareLiquiditySnapshot(normalizedInput, {
+          readTokenAccountBalance: async (account) => this.readTokenAccountBalance(account)
+        });
+
+        const snapshot: LiquidityPoolSnapshot =
+          decoded ??
+          {
+            mint: input.mint,
+            sourceId: normalizedSourceId,
+            sourceProgram: input.sourceProgram,
+            recognizedPool: false,
+            metadata: buildMetadata({
+              source: "unavailable",
+              status: "unavailable",
+              warnings: ["unsupported_or_missing_source_context"]
+            })
+          };
+
+        if (snapshot.metadata.status !== "unavailable") {
+          this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
+        }
+
+        return cloneLiquiditySnapshot(snapshot, false);
+      } catch (error) {
+        return {
+          mint: input.mint,
+          sourceId: normalizedSourceId,
+          sourceProgram: input.sourceProgram,
+          recognizedPool: false,
+          metadata: buildMetadata({
+            source: "unavailable",
+            status: "unavailable",
+            warnings: [
+              error instanceof Error ? `liquidity_decode_failed:${error.message}` : "liquidity_decode_failed"
+            ]
+          })
+        };
+      }
+    });
+  }
+
   async getMarketSnapshot(mint: string): Promise<TokenMarketSnapshot> {
     const cacheKey = buildCacheKey("market_snapshot", mint);
     const cached = this.cache.get(cacheKey) as TokenMarketSnapshot | undefined;
@@ -581,6 +698,53 @@ export class AccountReaders {
     });
   }
 
+  private async readTokenAccountBalance(
+    account: string
+  ): Promise<{ amountAtomic: bigint; decimals: number } | undefined> {
+    const cacheKey = buildCacheKey("token_account_balance", account);
+    const cached = this.cache.get(cacheKey) as { amountAtomic: bigint; decimals: number } | undefined;
+    if (cached) {
+      return {
+        amountAtomic: cached.amountAtomic,
+        decimals: cached.decimals
+      };
+    }
+
+    let accountKey: PublicKey;
+    try {
+      accountKey = new PublicKey(account);
+    } catch {
+      return undefined;
+    }
+
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as { amountAtomic: bigint; decimals: number } | undefined;
+      if (secondCacheHit) {
+        return {
+          amountAtomic: secondCacheHit.amountAtomic,
+          decimals: secondCacheHit.decimals
+        };
+      }
+
+      try {
+        const balance = await this.connection.getTokenAccountBalance(accountKey, this.commitment);
+        const amountAtomic = toBigInt(balance.value.amount);
+        if (amountAtomic === undefined) {
+          return undefined;
+        }
+
+        const snapshot = {
+          amountAtomic,
+          decimals: balance.value.decimals
+        };
+        this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
+        return snapshot;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
   private async coalescedRead<T>(key: string, readFn: () => Promise<T>): Promise<T> {
     const existing = this.inFlight.get(key) as Promise<T> | undefined;
     if (existing) {
@@ -618,8 +782,10 @@ export type {
   BuyerActivitySnapshot,
   EarlyBuyerReadInput,
   HolderDistributionSnapshot,
+  LiquidityPoolSnapshot,
+  LiquidityReadInput,
+  LiquidityReserveObservation,
   ReaderResultMetadata,
   ReaderResultStatus,
   TokenMarketSnapshot
 } from "./readers/types.js";
-

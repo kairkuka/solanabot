@@ -5,6 +5,7 @@ const MINT = "So11111111111111111111111111111111111111112";
 
 type TokenSupplyResult = Awaited<ReturnType<AccountReaderRpc["getTokenSupply"]>>;
 type LargestAccountsResult = Awaited<ReturnType<AccountReaderRpc["getTokenLargestAccounts"]>>;
+type TokenAccountBalanceResult = Awaited<ReturnType<AccountReaderRpc["getTokenAccountBalance"]>>;
 type SignaturesResult = Awaited<ReturnType<AccountReaderRpc["getSignaturesForAddress"]>>;
 type ParsedTransactionsResult = Awaited<ReturnType<AccountReaderRpc["getParsedTransactions"]>>;
 
@@ -41,6 +42,21 @@ function makeLargestAccounts(amounts: string[]): LargestAccountsResult {
       uiAmountString: (Number(amount) / 1_000_000).toString()
     }))
   } as unknown as LargestAccountsResult;
+}
+
+function makeTokenAccountBalance(amount: string, decimals = 9): TokenAccountBalanceResult {
+  return {
+    context: {
+      apiVersion: "1.0.0",
+      slot: 1
+    },
+    value: {
+      amount,
+      decimals,
+      uiAmount: Number(amount) / 10 ** decimals,
+      uiAmountString: (Number(amount) / 10 ** decimals).toString()
+    }
+  } as unknown as TokenAccountBalanceResult;
 }
 
 function makeSignatures(signatures: string[]): SignaturesResult {
@@ -92,6 +108,8 @@ function buildRpcStub(overrides: Partial<AccountReaderRpc> = {}): AccountReaderR
     getTokenSupply: overrides.getTokenSupply ?? (async () => makeTokenSupply("1000")),
     getTokenLargestAccounts:
       overrides.getTokenLargestAccounts ?? (async () => makeLargestAccounts(["100", "90", "80"])),
+    getTokenAccountBalance:
+      overrides.getTokenAccountBalance ?? (async () => makeTokenAccountBalance("1000000000", 9)),
     getSignaturesForAddress: overrides.getSignaturesForAddress ?? (async () => makeSignatures(["sig_1"])),
     getParsedTransactions: overrides.getParsedTransactions ?? (async () => makeParsedTransactions(["buyer_1"]))
   };
@@ -240,5 +258,104 @@ describe("AccountReaders", () => {
     expect(third?.metadata.status).toBe("unavailable");
     expect(getSignaturesForAddress).toHaveBeenCalledTimes(2);
   });
-});
 
+  it("decodes source-aware liquidity snapshot for supported pump-style context", async () => {
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenAccountBalance: async (account) => {
+          const key = account.toBase58();
+          if (key === "So11111111111111111111111111111111111111112") {
+            return makeTokenAccountBalance("15000000000", 9);
+          }
+          return makeTokenAccountBalance("600000000", 6);
+        }
+      })
+    );
+
+    const snapshot = await readers.getLiquidityPoolSnapshot({
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_1",
+      rawLogs: [
+        "Program log: pool=11111111111111111111111111111111",
+        "Program log: quote_vault=So11111111111111111111111111111111111111112",
+        "Program log: base_vault=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "Program log: initial_liquidity_sol=12.5"
+      ]
+    });
+
+    expect(snapshot?.recognizedPool).toBe(true);
+    expect(snapshot?.liquiditySol).toBe(12.5);
+    expect(snapshot?.metadata.status).toBe("complete");
+    expect(snapshot?.metadata.source).toBe("chain");
+  });
+
+  it("returns unavailable liquidity snapshot for unsupported source context", async () => {
+    const readers = new AccountReaders(buildRpcStub());
+    const snapshot = await readers.getLiquidityPoolSnapshot({
+      mint: MINT,
+      sourceId: "unsupported_source_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_x",
+      rawLogs: ["Program log: unknown launch"]
+    });
+
+    expect(snapshot?.metadata.status).toBe("unavailable");
+    expect(snapshot?.metadata.warnings).toContain("unsupported_or_missing_source_context");
+  });
+
+  it("returns partial liquidity snapshot when only direct log liquidity is available", async () => {
+    const readers = new AccountReaders(buildRpcStub());
+    const snapshot = await readers.getLiquidityPoolSnapshot({
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_partial",
+      rawLogs: ["Program log: initial_liquidity_sol=4.2", "Program log: pump launch event"]
+    });
+
+    expect(snapshot?.liquiditySol).toBe(4.2);
+    expect(snapshot?.metadata.status).toBe("partial");
+  });
+
+  it("coalesces and caches liquidity snapshot reads", async () => {
+    const getTokenAccountBalance = vi.fn(
+      async () => {
+        await sleep(20);
+        return makeTokenAccountBalance("9000000000", 9);
+      }
+    ) as AccountReaderRpc["getTokenAccountBalance"];
+
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenAccountBalance
+      }),
+      {
+        cacheTtlMs: 60
+      }
+    );
+
+    const input = {
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_cache",
+      rawLogs: [
+        "Program log: quote_vault=So11111111111111111111111111111111111111112",
+        "Program log: pump launch event"
+      ]
+    };
+
+    await Promise.all([
+      readers.getLiquidityPoolSnapshot(input),
+      readers.getLiquidityPoolSnapshot(input),
+      readers.getLiquidityPoolSnapshot(input)
+    ]);
+    expect(getTokenAccountBalance).toHaveBeenCalledTimes(1);
+
+    await sleep(90);
+    await readers.getLiquidityPoolSnapshot(input);
+    expect(getTokenAccountBalance).toHaveBeenCalledTimes(2);
+  });
+});

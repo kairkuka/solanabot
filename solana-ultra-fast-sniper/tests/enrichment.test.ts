@@ -8,8 +8,7 @@ import {
   extractFirstBuyerCountFromLogs
 } from "../src/blockchain/enrichers/firstBuyerEnricher.js";
 import {
-  createLiquidityEnrichmentStep,
-  extractLiquidityFromLogs
+  createLiquidityEnrichmentStep
 } from "../src/blockchain/enrichers/liquidityEnricher.js";
 import { createTopHolderEnrichmentStep } from "../src/blockchain/enrichers/topHolderEnricher.js";
 import type { CandidateToken } from "../src/core/types.js";
@@ -187,9 +186,31 @@ describe("enrichment orchestrator", () => {
   });
 
   it("uses rawEventRef-based fallback context for replay compatibility", async () => {
+    let observedRawLogs: string[] | undefined;
     const enricher = new CandidateEnricher({
       logger: createTestLogger(),
-      steps: [createLiquidityEnrichmentStep()]
+      steps: [
+        createLiquidityEnrichmentStep({
+          getLiquidityPoolSnapshot: async (input) => {
+            observedRawLogs = input.rawLogs;
+            return {
+              mint: input.mint,
+              sourceId: input.sourceId,
+              sourceProgram: input.sourceProgram,
+              recognizedPool: true,
+              liquiditySol: 21.5,
+              metadata: {
+                source: "source_logs",
+                status: "partial",
+                cached: false,
+                complete: false,
+                observedAt: Date.now(),
+                warnings: []
+              }
+            };
+          }
+        })
+      ]
     });
 
     const out = await enricher.enrich({
@@ -199,24 +220,41 @@ describe("enrichment orchestrator", () => {
     });
 
     expect(out.candidate.initialLiquiditySol).toBe(21.5);
+    expect(observedRawLogs?.length).toBeGreaterThan(0);
   });
 });
 
 describe("enrichment steps", () => {
-  it("liquidity enrichment populates field when derivable", async () => {
-    expect(extractLiquidityFromLogs(["Program log: initial_liquidity_sol=12.75"])).toBe(12.75);
+  it("liquidity enrichment consumes reader snapshot output", async () => {
+    const step = createLiquidityEnrichmentStep({
+      getLiquidityPoolSnapshot: async () => ({
+        mint: "mint",
+        sourceId: "pump_style_v1",
+        sourceProgram: "11111111111111111111111111111111",
+        recognizedPool: true,
+        liquiditySol: 8.5,
+        metadata: {
+          source: "chain",
+          status: "complete",
+          cached: false,
+          complete: true,
+          observedAt: Date.now(),
+          warnings: []
+        }
+      })
+    });
 
-    const step = createLiquidityEnrichmentStep();
     const result = await step.run({
       candidate: makeCandidate({
-        initialLiquiditySol: undefined
+        initialLiquiditySol: undefined,
+        tags: ["source:pump_style_v1"]
       }),
       rawEvent: {
         programId: "11111111111111111111111111111111",
         signature: "sig",
         slot: 1,
         err: null,
-        logs: ["Program log: liq_sol=8.5"],
+        logs: ["Program log: liquidity hints"],
         receivedAt: Date.now(),
         rawEventRef: {
           source: "test.logs",
@@ -226,6 +264,7 @@ describe("enrichment steps", () => {
     });
 
     expect(result.patch?.initialLiquiditySol).toBe(8.5);
+    expect(result.metadata?.liquiditySource).toBe("chain");
   });
 
   it("first buyer enrichment warns on missing data instead of fabricating value", async () => {

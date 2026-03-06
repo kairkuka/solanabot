@@ -1,38 +1,24 @@
+import type { LiquidityPoolSnapshot, LiquidityReadInput } from "../accountReaders.js";
 import type { EnrichmentStep } from "../enrichmentTypes.js";
 
-const LIQUIDITY_LABELS = [
-  "initial_liquidity_sol",
-  "liquidity_sol",
-  "liq_sol",
-  "lp_liq_sol",
-  "pump_liq_sol"
-];
-
-function normalize(line: string): string {
-  return line.replace(/^Program log:\s*/i, "").trim();
+export interface LiquiditySnapshotReader {
+  getLiquidityPoolSnapshot(input: LiquidityReadInput): Promise<LiquidityPoolSnapshot | undefined>;
 }
 
-export function extractLiquidityFromLogs(logs: string[]): number | undefined {
-  for (const raw of logs) {
-    const line = normalize(raw);
-    for (const label of LIQUIDITY_LABELS) {
-      const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const match = line.match(new RegExp(`${escaped}\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)`, "i"));
-      if (!match?.[1]) {
-        continue;
-      }
-
-      const value = Number(match[1]);
-      if (Number.isFinite(value)) {
-        return value;
-      }
-    }
+function resolveSourceId(tags: string[]): string | undefined {
+  const sourceTag = tags.find((tag) => tag.startsWith("source:"));
+  if (!sourceTag) {
+    return undefined;
   }
 
-  return undefined;
+  const sourceId = sourceTag.slice("source:".length).trim();
+  return sourceId.length > 0 ? sourceId : undefined;
 }
 
-export function createLiquidityEnrichmentStep(timeoutMs = 180): EnrichmentStep {
+export function createLiquidityEnrichmentStep(
+  reader: LiquiditySnapshotReader,
+  timeoutMs = 180
+): EnrichmentStep {
   const stepId = "liquidity";
 
   return {
@@ -48,38 +34,46 @@ export function createLiquidityEnrichmentStep(timeoutMs = 180): EnrichmentStep {
         };
       }
 
-      if (!input.rawEvent) {
-        return {
-          warnings: [
-            {
-              stepId,
-              code: "raw_event_unavailable",
-              message: "Raw event logs are unavailable for liquidity enrichment"
-            }
-          ]
-        };
-      }
+      const snapshot = await reader.getLiquidityPoolSnapshot({
+        mint: input.candidate.mint,
+        sourceId: resolveSourceId(input.candidate.tags),
+        sourceProgram: input.candidate.sourceProgram,
+        tags: input.candidate.tags,
+        rawLogs: input.rawEvent?.logs,
+        contextId:
+          input.rawEvent?.signature ??
+          input.candidate.rawEventRef.signature ??
+          input.candidate.candidateId
+      });
 
-      const parsedLiquidity = extractLiquidityFromLogs(input.rawEvent.logs);
-      if (parsedLiquidity === undefined) {
+      if (!snapshot || snapshot.liquiditySol === undefined) {
         return {
           warnings: [
             {
               stepId,
               code: "liquidity_unavailable",
-              message: "Could not derive liquidity from source logs"
+              message: "Source-aware liquidity snapshot did not provide a trustworthy liquidity signal"
             }
-          ]
+          ],
+          metadata: {
+            liquiditySource: snapshot?.metadata.source ?? "unavailable",
+            liquidityStatus: snapshot?.metadata.status ?? "unavailable",
+            recognizedPool: snapshot?.recognizedPool ?? false
+          }
         };
       }
 
       return {
         patch: {
-          initialLiquiditySol: parsedLiquidity,
+          initialLiquiditySol: snapshot.liquiditySol,
           tagsToAdd: ["enriched:liquidity"]
         },
         metadata: {
-          liquiditySource: "logs"
+          liquiditySource: snapshot.metadata.source,
+          liquidityStatus: snapshot.metadata.status,
+          recognizedPool: snapshot.recognizedPool,
+          poolAddress: snapshot.poolAddress ?? "unknown",
+          quoteReserveSol: snapshot.quoteReserve?.amountSol ?? null
         }
       };
     }

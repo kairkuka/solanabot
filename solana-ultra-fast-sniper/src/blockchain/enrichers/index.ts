@@ -18,7 +18,7 @@ export interface BuildEnrichmentStepsInput {
 
 export function buildDefaultEnrichmentSteps(input: BuildEnrichmentStepsInput): EnrichmentStep[] {
   return [
-    createLiquidityEnrichmentStep(),
+    createLiquidityEnrichmentStep(input.accountReaders),
     createFirstBuyerEnrichmentStep(input.accountReaders),
     createTopHolderEnrichmentStep(input.accountReaders),
     createCreatorStatsEnrichmentStep(input.creatorsRepo),
