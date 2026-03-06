@@ -86,6 +86,25 @@ export interface ScoreBreakdown {
   scoredAt: number;
 }
 
+export interface EnrichmentStepSnapshot {
+  stepId: string;
+  durationMs: number;
+  timedOut: boolean;
+  warnings: string[];
+  failures: string[];
+  appliedFields: string[];
+  skippedReason?: string | undefined;
+}
+
+export interface EnrichmentSnapshot {
+  candidateId: string;
+  startedAt: number;
+  endedAt: number;
+  steps: EnrichmentStepSnapshot[];
+  warningCount: number;
+  failureCount: number;
+}
+
 export interface TradeIntent {
   intentId: string;
   candidateId: string;
@@ -188,6 +207,7 @@ export interface LatencySample {
 
 export interface CandidateDecisionRecord {
   candidate: CandidateToken;
+  enrichment?: EnrichmentSnapshot | undefined;
   hardFilter: HardFilterResult;
   score?: ScoreBreakdown | undefined;
   risk?: RiskDecision | undefined;

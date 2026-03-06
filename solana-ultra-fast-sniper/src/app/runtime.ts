@@ -5,6 +5,9 @@ import type { AppConfig } from "../config/schema.js";
 import { createLogger } from "../core/logger.js";
 import type { HealthSnapshot, Position, TradeMode } from "../core/types.js";
 import { createSolanaConnections } from "../blockchain/connection.js";
+import { AccountReaders } from "../blockchain/accountReaders.js";
+import { CandidateEnricher } from "../blockchain/enrichment.js";
+import { buildDefaultEnrichmentSteps } from "../blockchain/enrichers/index.js";
 import {
   buildFallbackParser,
   buildLaunchSourceRegistry
@@ -104,10 +107,12 @@ export class AppRuntime {
   private readonly metricsRepo: MetricsRepo;
   private readonly metrics: MetricsCollector;
   private readonly connections;
+  private readonly accountReaders: AccountReaders;
   private readonly jupiterAdapter: JupiterHttpAdapter;
   private readonly executor: TradeExecutor;
   private readonly positionStore: PositionStore;
   private readonly recorder: ReplayRecorder;
+  private readonly enricher: CandidateEnricher;
   private readonly pipeline: StrategyPipeline;
   private readonly subscriptions: SubscriptionService;
   private readonly positionMonitor: PositionMonitor;
@@ -125,6 +130,7 @@ export class AppRuntime {
     this.metrics = new MetricsCollector(this.metricsRepo);
 
     this.connections = createSolanaConnections(config);
+    this.accountReaders = new AccountReaders(this.connections.primary);
     this.jupiterAdapter = new JupiterHttpAdapter(config.jupiterBaseUrl);
 
     const signer = config.enableLiveTrading ? new SolanaKeypairSigner(config.privateKeyBase58) : undefined;
@@ -150,10 +156,20 @@ export class AppRuntime {
     });
 
     this.recorder = new ReplayRecorder(config.recordEvents, this.candidatesRepo);
+    this.enricher = new CandidateEnricher({
+      logger,
+      steps: buildDefaultEnrichmentSteps({
+        accountReaders: this.accountReaders,
+        creatorsRepo: this.creatorsRepo,
+        jupiterAdapter: this.jupiterAdapter,
+        config
+      })
+    });
 
     this.pipeline = new StrategyPipeline({
       config,
       logger,
+      enricher: this.enricher,
       candidatesRepo: this.candidatesRepo,
       creatorsRepo: this.creatorsRepo,
       positionsRepo: this.positionsRepo,

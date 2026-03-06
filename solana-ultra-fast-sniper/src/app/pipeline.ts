@@ -1,10 +1,13 @@
 import type { Logger } from "pino";
 import type { AppConfig } from "../config/schema.js";
+import type { CandidateEnricher } from "../blockchain/enrichment.js";
+import type { EnrichmentTrace } from "../blockchain/enrichmentTypes.js";
 import { USDC_MINT, WRAPPED_SOL_MINT } from "../core/constants.js";
 import { createId } from "../core/ids.js";
 import type {
   CandidateToken,
   CandidateDecisionRecord,
+  EnrichmentSnapshot,
   CreatorStats,
   QuoteData,
   TradeIntent,
@@ -79,6 +82,7 @@ class ExecutionQueue {
 export interface PipelineDependencies {
   config: AppConfig;
   logger: Logger;
+  enricher: CandidateEnricher;
   candidatesRepo: CandidatesRepo;
   creatorsRepo: CreatorsRepo;
   positionsRepo: PositionsRepo;
@@ -110,16 +114,52 @@ export class StrategyPipeline {
     const nowMs = Date.now();
     const latencyTracker = new LatencyTracker(candidate.detectedAt);
     latencyTracker.markParsed(nowMs);
+    let workingCandidate = candidate;
+    let enrichment: EnrichmentSnapshot | undefined;
 
     await this.deps.metrics.increment("candidates_seen", 1);
     await this.deps.recorder.record(candidate);
 
-    const duplicateMint = await this.deps.candidatesRepo.hasSeenMint(candidate.mint);
-    await this.deps.candidatesRepo.markSeen(candidate);
+    try {
+      const enriched = await this.deps.enricher.enrich({
+        candidate
+      });
+      workingCandidate = enriched.candidate;
+      enrichment = toEnrichmentSnapshot(enriched.trace);
 
-    const creatorStats = await this.deps.creatorsRepo.get(candidate.creator);
+      this.deps.logger.info(
+        {
+          candidateId: workingCandidate.candidateId,
+          executedStepIds: enriched.trace.steps.map((item) => item.stepId),
+          stepDurationsMs: enriched.trace.steps.map((item) => ({
+            stepId: item.stepId,
+            durationMs: item.durationMs,
+            timedOut: item.timedOut
+          })),
+          warningCount: enriched.trace.warnings.length,
+          failureCount: enriched.trace.failures.length,
+          warnings: enriched.trace.warnings.map((item) => `${item.stepId}:${item.code}`),
+          failures: enriched.trace.failures.map((item) => `${item.stepId}:${item.code}`),
+          addedFields: enriched.trace.steps.flatMap((item) => item.appliedFields)
+        },
+        "Candidate enrichment trace"
+      );
+    } catch (error) {
+      this.deps.logger.error(
+        {
+          candidateId: candidate.candidateId,
+          err: error
+        },
+        "Candidate enrichment failed unexpectedly; continuing with parsed candidate"
+      );
+    }
+
+    const duplicateMint = await this.deps.candidatesRepo.hasSeenMint(workingCandidate.mint);
+    await this.deps.candidatesRepo.markSeen(workingCandidate);
+
+    const creatorStats = await this.deps.creatorsRepo.get(workingCandidate.creator);
     const hardFilter = runHardFilters({
-      candidate,
+      candidate: workingCandidate,
       duplicateMint,
       creatorStats,
       minLiquiditySol: this.deps.config.hardMinLiquiditySol,
@@ -132,7 +172,8 @@ export class StrategyPipeline {
 
     if (!hardFilter.passed) {
       const decision: CandidateDecisionRecord = {
-        candidate,
+        candidate: workingCandidate,
+        enrichment,
         hardFilter,
         action: "rejected_hard",
         decidedAt: Date.now()
@@ -140,16 +181,16 @@ export class StrategyPipeline {
 
       await this.deps.candidatesRepo.saveDecision(decision);
       await this.deps.metrics.increment("candidates_rejected_hard", 1);
-      await this.updateCreatorStats(candidate.creator, (stats) => ({
+      await this.updateCreatorStats(workingCandidate.creator, (stats) => ({
         ...stats,
         hardRejects: stats.hardRejects + 1
       }));
-      await this.persistLatency(candidate.candidateId, latencyTracker);
+      await this.persistLatency(workingCandidate.candidateId, latencyTracker);
       return;
     }
 
     const score = scoreCandidate({
-      candidate,
+      candidate: workingCandidate,
       creatorStats,
       nowMs: Date.now()
     });
@@ -165,7 +206,7 @@ export class StrategyPipeline {
     try {
       preQuote = await this.deps.jupiterAdapter.fetchQuote({
         inputMint: WRAPPED_SOL_MINT,
-        outputMint: candidate.mint,
+        outputMint: workingCandidate.mint,
         amountLamports: buySizing.amountInLamports,
         slippageBps: this.deps.config.defaultSlippageBps
       });
@@ -185,7 +226,7 @@ export class StrategyPipeline {
 
         preQuote = await this.deps.jupiterAdapter.fetchQuote({
           inputMint: WRAPPED_SOL_MINT,
-          outputMint: candidate.mint,
+          outputMint: workingCandidate.mint,
           amountLamports: buySizing.amountInLamports,
           slippageBps: this.deps.config.defaultSlippageBps
         });
@@ -193,7 +234,7 @@ export class StrategyPipeline {
     } catch (error) {
       this.deps.logger.warn(
         {
-          candidateId: candidate.candidateId,
+          candidateId: workingCandidate.candidateId,
           err: error
         },
         "Pre-risk quote fetch failed. Risk engine will continue with conservative defaults"
@@ -202,10 +243,10 @@ export class StrategyPipeline {
 
     const intent: TradeIntent = {
       intentId: createId("intent"),
-      candidateId: candidate.candidateId,
-      mint: candidate.mint,
+      candidateId: workingCandidate.candidateId,
+      mint: workingCandidate.mint,
       inputMint: WRAPPED_SOL_MINT,
-      outputMint: candidate.mint,
+      outputMint: workingCandidate.mint,
       buySizeUsd: buySizing.buySizeUsd,
       buySizeSol: buySizing.buySizeSol,
       amountInLamports: buySizing.amountInLamports,
@@ -247,7 +288,8 @@ export class StrategyPipeline {
 
     if (!risk.allowed) {
       const decision: CandidateDecisionRecord = {
-        candidate,
+        candidate: workingCandidate,
+        enrichment,
         hardFilter,
         score,
         risk,
@@ -257,11 +299,11 @@ export class StrategyPipeline {
 
       await this.deps.candidatesRepo.saveDecision(decision);
       await this.deps.metrics.increment("candidates_rejected_risk", 1);
-      await this.updateCreatorStats(candidate.creator, (stats) => ({
+      await this.updateCreatorStats(workingCandidate.creator, (stats) => ({
         ...stats,
         riskRejects: stats.riskRejects + 1
       }));
-      await this.persistLatency(candidate.candidateId, latencyTracker);
+      await this.persistLatency(workingCandidate.candidateId, latencyTracker);
       return;
     }
 
@@ -285,7 +327,8 @@ export class StrategyPipeline {
         : "execution_failed";
 
       const decision: CandidateDecisionRecord = {
-        candidate,
+        candidate: workingCandidate,
+        enrichment,
         hardFilter,
         score,
         risk,
@@ -307,7 +350,7 @@ export class StrategyPipeline {
           await this.deps.metrics.increment("positions_opened", 1);
         }
 
-        await this.updateCreatorStats(candidate.creator, (stats) => ({
+        await this.updateCreatorStats(workingCandidate.creator, (stats) => ({
           ...stats,
           successfulTrades: stats.successfulTrades + 1,
           executionFailures: 0
@@ -315,7 +358,7 @@ export class StrategyPipeline {
       } else {
         this.consecutiveExecutionFailures += 1;
         await this.deps.metrics.increment("execution_failures", 1);
-        await this.updateCreatorStats(candidate.creator, (stats) => {
+        await this.updateCreatorStats(workingCandidate.creator, (stats) => {
           const nextFailures = stats.executionFailures + 1;
           const cooldownUntil =
             this.deps.config.executionCooldownAfterFailures > 0 &&
@@ -331,7 +374,7 @@ export class StrategyPipeline {
         });
       }
 
-      await this.persistLatency(candidate.candidateId, latencyTracker);
+      await this.persistLatency(workingCandidate.candidateId, latencyTracker);
     });
   }
 
@@ -367,3 +410,22 @@ export class StrategyPipeline {
 }
 
 export const STATUS_OUTPUT_MINT = USDC_MINT;
+
+function toEnrichmentSnapshot(trace: EnrichmentTrace): EnrichmentSnapshot {
+  return {
+    candidateId: trace.candidateId,
+    startedAt: trace.startedAt,
+    endedAt: trace.endedAt,
+    steps: trace.steps.map((step) => ({
+      stepId: step.stepId,
+      durationMs: step.durationMs,
+      timedOut: step.timedOut,
+      warnings: step.warnings.map((item) => `${item.code}: ${item.message}`),
+      failures: step.failures.map((item) => `${item.code}: ${item.message}`),
+      appliedFields: step.appliedFields,
+      skippedReason: step.skippedReason
+    })),
+    warningCount: trace.warnings.length,
+    failureCount: trace.failures.length
+  };
+}
