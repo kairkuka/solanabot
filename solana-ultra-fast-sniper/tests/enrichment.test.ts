@@ -191,14 +191,18 @@ describe("enrichment orchestrator", () => {
       logger: createTestLogger(),
       steps: [
         createLiquidityEnrichmentStep({
-          getLiquidityPoolSnapshot: async (input) => {
+          getNormalizedLaunchLiquiditySnapshot: async (input) => {
             observedRawLogs = input.rawLogs;
             return {
               mint: input.mint,
               sourceId: input.sourceId,
               sourceProgram: input.sourceProgram,
-              recognizedPool: true,
-              liquiditySol: 21.5,
+              launchMechanism: "bonding_curve",
+              poolMechanism: "bonding_curve_pool",
+              normalizedLiquiditySol: 21.5,
+              liquiditySignalKind: "declared",
+              signalAgreement: "single_signal",
+              confidence: "medium",
               metadata: {
                 source: "source_logs",
                 status: "partial",
@@ -227,12 +231,16 @@ describe("enrichment orchestrator", () => {
 describe("enrichment steps", () => {
   it("liquidity enrichment consumes reader snapshot output", async () => {
     const step = createLiquidityEnrichmentStep({
-      getLiquidityPoolSnapshot: async () => ({
+      getNormalizedLaunchLiquiditySnapshot: async () => ({
         mint: "mint",
         sourceId: "pump_style_v1",
         sourceProgram: "11111111111111111111111111111111",
-        recognizedPool: true,
-        liquiditySol: 8.5,
+        launchMechanism: "bonding_curve",
+        poolMechanism: "bonding_curve_pool",
+        normalizedLiquiditySol: 8.5,
+        liquiditySignalKind: "combined",
+        signalAgreement: "aligned",
+        confidence: "high",
         metadata: {
           source: "chain",
           status: "complete",
@@ -265,6 +273,8 @@ describe("enrichment steps", () => {
 
     expect(result.patch?.initialLiquiditySol).toBe(8.5);
     expect(result.metadata?.liquiditySource).toBe("chain");
+    expect(result.metadata?.liquiditySignalKind).toBe("combined");
+    expect(result.metadata?.liquidityConfidence).toBe("high");
   });
 
   it("first buyer enrichment warns on missing data instead of fabricating value", async () => {

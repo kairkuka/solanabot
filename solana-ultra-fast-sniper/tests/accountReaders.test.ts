@@ -358,4 +358,147 @@ describe("AccountReaders", () => {
     await readers.getLiquidityPoolSnapshot(input);
     expect(getTokenAccountBalance).toHaveBeenCalledTimes(2);
   });
+
+  it("normalizes declared-only liquidity as partial with non-max confidence", async () => {
+    const readers = new AccountReaders(buildRpcStub());
+    const snapshot = await readers.getNormalizedLaunchLiquiditySnapshot({
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_declared_only",
+      rawLogs: ["Program log: initial_liquidity_sol=5.0", "Program log: pump launch event"]
+    });
+
+    expect(snapshot?.liquiditySignalKind).toBe("declared");
+    expect(snapshot?.confidence).toBe("medium");
+    expect(snapshot?.metadata.status).toBe("partial");
+  });
+
+  it("normalizes observed-only liquidity as partial with medium confidence", async () => {
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenAccountBalance: async () => makeTokenAccountBalance("7000000000", 9)
+      })
+    );
+
+    const snapshot = await readers.getNormalizedLaunchLiquiditySnapshot({
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_observed_only",
+      rawLogs: [
+        "Program log: quote_vault=So11111111111111111111111111111111111111112",
+        "Program log: pump launch event"
+      ]
+    });
+
+    expect(snapshot?.liquiditySignalKind).toBe("observed");
+    expect(snapshot?.confidence).toBe("medium");
+    expect(snapshot?.metadata.status).toBe("partial");
+  });
+
+  it("normalizes aligned declared+observed liquidity as combined/high confidence", async () => {
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenAccountBalance: async () => makeTokenAccountBalance("10000000000", 9)
+      })
+    );
+
+    const snapshot = await readers.getNormalizedLaunchLiquiditySnapshot({
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_aligned",
+      rawLogs: [
+        "Program log: initial_liquidity_sol=10.0",
+        "Program log: quote_vault=So11111111111111111111111111111111111111112",
+        "Program log: pump launch event"
+      ]
+    });
+
+    expect(snapshot?.liquiditySignalKind).toBe("combined");
+    expect(snapshot?.signalAgreement).toBe("aligned");
+    expect(snapshot?.confidence).toBe("high");
+  });
+
+  it("normalizes divergent declared+observed liquidity with warning and reduced confidence", async () => {
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenAccountBalance: async () => makeTokenAccountBalance("30000000000", 9)
+      })
+    );
+
+    const snapshot = await readers.getNormalizedLaunchLiquiditySnapshot({
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_divergent",
+      rawLogs: [
+        "Program log: initial_liquidity_sol=10.0",
+        "Program log: quote_vault=So11111111111111111111111111111111111111112",
+        "Program log: pump launch event"
+      ]
+    });
+
+    expect(snapshot?.liquiditySignalKind).toBe("combined");
+    expect(snapshot?.signalAgreement).toBe("divergent");
+    expect(snapshot?.confidence).toBe("low");
+    expect(snapshot?.metadata.warnings.some((item) => item.includes("declared_observed_liquidity_divergence"))).toBe(true);
+  });
+
+  it("returns unavailable normalized semantics for unsupported source", async () => {
+    const readers = new AccountReaders(buildRpcStub());
+    const snapshot = await readers.getNormalizedLaunchLiquiditySnapshot({
+      mint: MINT,
+      sourceId: "unsupported_source_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_unknown",
+      rawLogs: ["Program log: unknown launch"]
+    });
+
+    expect(snapshot?.liquiditySignalKind).toBe("unavailable");
+    expect(snapshot?.confidence).toBe("unavailable");
+    expect(snapshot?.metadata.status).toBe("unavailable");
+  });
+
+  it("coalesces and caches normalized liquidity semantics reads", async () => {
+    const getTokenAccountBalance = vi.fn(
+      async () => {
+        await sleep(20);
+        return makeTokenAccountBalance("9000000000", 9);
+      }
+    ) as AccountReaderRpc["getTokenAccountBalance"];
+
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenAccountBalance
+      }),
+      {
+        cacheTtlMs: 60
+      }
+    );
+
+    const input = {
+      mint: MINT,
+      sourceId: "pump_style_v1",
+      sourceProgram: "11111111111111111111111111111111",
+      contextId: "sig_norm_cache",
+      rawLogs: [
+        "Program log: initial_liquidity_sol=9.0",
+        "Program log: quote_vault=So11111111111111111111111111111111111111112",
+        "Program log: pump launch event"
+      ]
+    };
+
+    await Promise.all([
+      readers.getNormalizedLaunchLiquiditySnapshot(input),
+      readers.getNormalizedLaunchLiquiditySnapshot(input),
+      readers.getNormalizedLaunchLiquiditySnapshot(input)
+    ]);
+    expect(getTokenAccountBalance).toHaveBeenCalledTimes(1);
+
+    await sleep(90);
+    await readers.getNormalizedLaunchLiquiditySnapshot(input);
+    expect(getTokenAccountBalance).toHaveBeenCalledTimes(2);
+  });
 });

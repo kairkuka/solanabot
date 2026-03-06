@@ -151,6 +151,30 @@ function toMetadataStatus(input: {
   return "partial";
 }
 
+function detectLaunchMechanism(logs: string[] | undefined): LiquidityPoolSnapshot["launchMechanismHint"] {
+  const lines = (logs ?? []).map((line) => normalize(line).toLowerCase());
+  if (lines.some((line) => line.includes("raydium") || line.includes("amm"))) {
+    return "amm_pool";
+  }
+
+  if (lines.some((line) => line.includes("bonding curve") || line.includes("pump"))) {
+    return "bonding_curve";
+  }
+
+  return "unknown";
+}
+
+function detectPoolMechanism(logs: string[] | undefined): LiquidityPoolSnapshot["poolMechanismHint"] {
+  const lines = (logs ?? []).map((line) => normalize(line).toLowerCase());
+  if (lines.some((line) => line.includes("raydium") || line.includes("amm"))) {
+    return "amm_pool";
+  }
+  if (lines.some((line) => line.includes("bonding curve") || line.includes("pump"))) {
+    return "bonding_curve_pool";
+  }
+  return "unknown";
+}
+
 export function createPumpStyleLiquidityDecoder(): SourceLiquidityDecoder {
   return {
     sourceFamily: "pump_style",
@@ -205,6 +229,8 @@ export function createPumpStyleLiquidityDecoder(): SourceLiquidityDecoder {
         directLiquiditySol ??
         quoteReserveFromChain?.amountSol ??
         quoteReserveFromLogs?.amountSol;
+      const observedReserveLiquiditySol =
+        quoteReserveFromChain?.amountSol ?? quoteReserveFromLogs?.amountSol;
 
       const recognizedPool = Boolean(poolAddress || baseVault || quoteVault);
       const hasReserveData = Boolean(baseReserve || quoteReserve);
@@ -232,6 +258,10 @@ export function createPumpStyleLiquidityDecoder(): SourceLiquidityDecoder {
         recognizedPool,
         poolAddress,
         liquiditySol,
+        declaredLaunchLiquiditySol: directLiquiditySol,
+        observedReserveLiquiditySol,
+        launchMechanismHint: detectLaunchMechanism(input.rawLogs),
+        poolMechanismHint: detectPoolMechanism(input.rawLogs),
         baseReserve,
         quoteReserve,
         metadata: {

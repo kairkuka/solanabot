@@ -1,8 +1,13 @@
-import type { LiquidityPoolSnapshot, LiquidityReadInput } from "../accountReaders.js";
+import type {
+  LiquidityReadInput,
+  NormalizedLaunchLiquiditySnapshot
+} from "../accountReaders.js";
 import type { EnrichmentStep } from "../enrichmentTypes.js";
 
 export interface LiquiditySnapshotReader {
-  getLiquidityPoolSnapshot(input: LiquidityReadInput): Promise<LiquidityPoolSnapshot | undefined>;
+  getNormalizedLaunchLiquiditySnapshot(
+    input: LiquidityReadInput
+  ): Promise<NormalizedLaunchLiquiditySnapshot | undefined>;
 }
 
 function resolveSourceId(tags: string[]): string | undefined {
@@ -34,7 +39,7 @@ export function createLiquidityEnrichmentStep(
         };
       }
 
-      const snapshot = await reader.getLiquidityPoolSnapshot({
+      const snapshot = await reader.getNormalizedLaunchLiquiditySnapshot({
         mint: input.candidate.mint,
         sourceId: resolveSourceId(input.candidate.tags),
         sourceProgram: input.candidate.sourceProgram,
@@ -46,7 +51,7 @@ export function createLiquidityEnrichmentStep(
           input.candidate.candidateId
       });
 
-      if (!snapshot || snapshot.liquiditySol === undefined) {
+      if (!snapshot || snapshot.normalizedLiquiditySol === undefined) {
         return {
           warnings: [
             {
@@ -58,25 +63,31 @@ export function createLiquidityEnrichmentStep(
           metadata: {
             liquiditySource: snapshot?.metadata.source ?? "unavailable",
             liquidityStatus: snapshot?.metadata.status ?? "unavailable",
-            recognizedPool: snapshot?.recognizedPool ?? false
+            liquiditySignalKind: snapshot?.liquiditySignalKind ?? "unavailable",
+            liquidityConfidence: snapshot?.confidence ?? "unavailable",
+            launchMechanism: snapshot?.launchMechanism ?? "unknown",
+            poolMechanism: snapshot?.poolMechanism ?? "unknown"
           }
         };
       }
 
       return {
         patch: {
-          initialLiquiditySol: snapshot.liquiditySol,
+          initialLiquiditySol: snapshot.normalizedLiquiditySol,
           tagsToAdd: ["enriched:liquidity"]
         },
         metadata: {
           liquiditySource: snapshot.metadata.source,
           liquidityStatus: snapshot.metadata.status,
-          recognizedPool: snapshot.recognizedPool,
-          poolAddress: snapshot.poolAddress ?? "unknown",
-          quoteReserveSol: snapshot.quoteReserve?.amountSol ?? null
+          liquiditySignalKind: snapshot.liquiditySignalKind,
+          liquidityConfidence: snapshot.confidence,
+          launchMechanism: snapshot.launchMechanism,
+          poolMechanism: snapshot.poolMechanism,
+          signalAgreement: snapshot.signalAgreement,
+          declaredLiquiditySol: snapshot.declaredLaunchLiquiditySol ?? null,
+          observedLiquiditySol: snapshot.observedReserveLiquiditySol ?? null
         }
       };
     }
   };
 }
-

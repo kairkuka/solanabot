@@ -6,11 +6,13 @@ import type {
   HolderDistributionSnapshot,
   LiquidityPoolSnapshot,
   LiquidityReadInput,
+  NormalizedLaunchLiquiditySnapshot,
   ReaderResultMetadata,
   ReaderResultStatus,
   TokenMarketSnapshot
 } from "./readers/types.js";
 import { decodeSourceAwareLiquiditySnapshot } from "./readers/liquidity/registry.js";
+import { normalizeLaunchLiquiditySnapshot } from "./readers/liquidity/normalizer.js";
 
 const DEFAULT_CACHE_TTL_MS = 2_500;
 const DEFAULT_NEGATIVE_RESULT_TTL_MS = 300;
@@ -179,6 +181,10 @@ function cloneLiquiditySnapshot(
     recognizedPool: snapshot.recognizedPool,
     poolAddress: snapshot.poolAddress,
     liquiditySol: snapshot.liquiditySol,
+    declaredLaunchLiquiditySol: snapshot.declaredLaunchLiquiditySol,
+    observedReserveLiquiditySol: snapshot.observedReserveLiquiditySol,
+    launchMechanismHint: snapshot.launchMechanismHint,
+    poolMechanismHint: snapshot.poolMechanismHint,
     baseReserve: snapshot.baseReserve
       ? {
           account: snapshot.baseReserve.account,
@@ -197,6 +203,26 @@ function cloneLiquiditySnapshot(
           unit: snapshot.quoteReserve.unit
         }
       : undefined,
+    metadata: cloneMetadata(snapshot.metadata, cached)
+  };
+}
+
+function cloneNormalizedLaunchLiquiditySnapshot(
+  snapshot: NormalizedLaunchLiquiditySnapshot,
+  cached: boolean
+): NormalizedLaunchLiquiditySnapshot {
+  return {
+    mint: snapshot.mint,
+    sourceId: snapshot.sourceId,
+    sourceProgram: snapshot.sourceProgram,
+    launchMechanism: snapshot.launchMechanism,
+    poolMechanism: snapshot.poolMechanism,
+    declaredLaunchLiquiditySol: snapshot.declaredLaunchLiquiditySol,
+    observedReserveLiquiditySol: snapshot.observedReserveLiquiditySol,
+    normalizedLiquiditySol: snapshot.normalizedLiquiditySol,
+    liquiditySignalKind: snapshot.liquiditySignalKind,
+    signalAgreement: snapshot.signalAgreement,
+    confidence: snapshot.confidence,
     metadata: cloneMetadata(snapshot.metadata, cached)
   };
 }
@@ -624,6 +650,56 @@ export class AccountReaders {
     });
   }
 
+  async getNormalizedLaunchLiquiditySnapshot(
+    input: LiquidityReadInput
+  ): Promise<NormalizedLaunchLiquiditySnapshot | undefined> {
+    const normalizedSourceId = input.sourceId ?? resolveSourceIdFromTags(input.tags);
+    const normalizedInput: LiquidityReadInput = {
+      ...input,
+      sourceId: normalizedSourceId
+    };
+
+    const identity = buildLiquidityIdentity(normalizedInput);
+    const cacheKey = buildCacheKey("normalized_liquidity_snapshot", input.mint, identity);
+    const cached = this.cache.get(cacheKey) as NormalizedLaunchLiquiditySnapshot | undefined;
+    if (cached) {
+      return cloneNormalizedLaunchLiquiditySnapshot(cached, true);
+    }
+
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as NormalizedLaunchLiquiditySnapshot | undefined;
+      if (secondCacheHit) {
+        return cloneNormalizedLaunchLiquiditySnapshot(secondCacheHit, true);
+      }
+
+      const rawSnapshot = await this.getLiquidityPoolSnapshot(normalizedInput);
+      if (!rawSnapshot) {
+        return {
+          mint: input.mint,
+          sourceId: normalizedSourceId,
+          sourceProgram: input.sourceProgram,
+          launchMechanism: "unknown",
+          poolMechanism: "unknown",
+          liquiditySignalKind: "unavailable",
+          signalAgreement: "unavailable",
+          confidence: "unavailable",
+          metadata: buildMetadata({
+            source: "unavailable",
+            status: "unavailable",
+            warnings: ["liquidity_snapshot_unavailable"]
+          })
+        };
+      }
+
+      const normalizedSnapshot = normalizeLaunchLiquiditySnapshot(rawSnapshot);
+      if (normalizedSnapshot.metadata.status !== "unavailable") {
+        this.cache.set(cacheKey, normalizedSnapshot, this.cacheTtlMs);
+      }
+
+      return cloneNormalizedLaunchLiquiditySnapshot(normalizedSnapshot, false);
+    });
+  }
+
   async getMarketSnapshot(mint: string): Promise<TokenMarketSnapshot> {
     const cacheKey = buildCacheKey("market_snapshot", mint);
     const cached = this.cache.get(cacheKey) as TokenMarketSnapshot | undefined;
@@ -784,7 +860,13 @@ export type {
   HolderDistributionSnapshot,
   LiquidityPoolSnapshot,
   LiquidityReadInput,
+  NormalizedLaunchLiquiditySnapshot,
   LiquidityReserveObservation,
+  LaunchMechanismType,
+  PoolMechanismType,
+  LiquiditySignalKind,
+  LiquiditySignalAgreement,
+  LiquiditySignalConfidence,
   ReaderResultMetadata,
   ReaderResultStatus,
   TokenMarketSnapshot
