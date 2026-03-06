@@ -30,6 +30,11 @@ import { buildHealthSnapshot } from "../telemetry/health.js";
 import { MetricsCollector } from "../telemetry/metrics.js";
 import { TelegramBotService } from "../telegram/bot.js";
 import type { TelegramControlHandlers } from "../telegram/commands.js";
+import {
+  formatDecisionHistorySummaryRows,
+  summarizeDecisionHistory,
+  type DecisionHistorySummaryRow
+} from "./decisionReporting.js";
 import { StrategyPipeline } from "./pipeline.js";
 import { STATUS_OUTPUT_MINT } from "./pipeline.js";
 
@@ -340,17 +345,13 @@ export class AppRuntime {
   }
 
   async getLastCandidatesText(): Promise<string> {
-    const candidates = await this.candidatesRepo.listRecent(10);
-    if (candidates.length === 0) {
-      return "No candidate decisions yet";
-    }
+    const summaries = await this.getRecentDecisionSummaries(10);
+    return formatDecisionHistorySummaryRows(summaries);
+  }
 
-    return candidates
-      .map(
-        (item) =>
-          `${item.candidate.candidateId} mint=${item.candidate.mint} action=${item.action}`
-      )
-      .join("\n");
+  async getRecentDecisionSummaries(limit = 10): Promise<DecisionHistorySummaryRow[]> {
+    const decisions = await this.candidatesRepo.listRecent(limit);
+    return summarizeDecisionHistory(decisions);
   }
 
   getSafeConfigText(): string {
