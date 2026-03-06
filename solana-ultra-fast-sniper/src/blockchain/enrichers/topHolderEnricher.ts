@@ -1,7 +1,8 @@
 import type { EnrichmentStep } from "../enrichmentTypes.js";
+import type { HolderDistributionSnapshot } from "../accountReaders.js";
 
 export interface TopHolderReader {
-  getTop10HolderConcentrationPct(mint: string): Promise<number | undefined>;
+  getHolderDistributionSnapshot(mint: string): Promise<HolderDistributionSnapshot | undefined>;
 }
 
 export function createTopHolderEnrichmentStep(
@@ -23,7 +24,8 @@ export function createTopHolderEnrichmentStep(
         };
       }
 
-      const top10HolderPct = await reader.getTop10HolderConcentrationPct(input.candidate.mint);
+      const holderSnapshot = await reader.getHolderDistributionSnapshot(input.candidate.mint);
+      const top10HolderPct = holderSnapshot?.top10HolderPct;
       if (top10HolderPct === undefined) {
         return {
           warnings: [
@@ -42,10 +44,11 @@ export function createTopHolderEnrichmentStep(
           tagsToAdd: ["enriched:top_holders"]
         },
         metadata: {
-          topHolderSource: "chain"
+          topHolderSource: holderSnapshot?.metadata.source ?? "unavailable",
+          observedLargestAccounts: holderSnapshot?.observedLargestAccounts ?? 0,
+          holderSnapshotComplete: holderSnapshot?.metadata.complete ?? false
         }
       };
     }
   };
 }
-

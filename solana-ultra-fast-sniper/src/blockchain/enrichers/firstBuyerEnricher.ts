@@ -1,4 +1,5 @@
-import type { EnrichmentStep } from "../enrichmentTypes.js";
+import type { EnrichmentStep, EnrichmentWarning } from "../enrichmentTypes.js";
+import type { BuyerActivitySnapshot, EarlyBuyerReadInput } from "../accountReaders.js";
 
 const FIRST_BUYER_LABELS = [
   "first_buyers",
@@ -31,13 +32,22 @@ export function extractFirstBuyerCountFromLogs(logs: string[]): number | undefin
   return undefined;
 }
 
-export function createFirstBuyerEnrichmentStep(timeoutMs = 180): EnrichmentStep {
+export interface EarlyBuyerReader {
+  getEarlyBuyerSnapshot(input: EarlyBuyerReadInput): Promise<BuyerActivitySnapshot | undefined>;
+}
+
+export function createFirstBuyerEnrichmentStep(
+  reader?: EarlyBuyerReader,
+  timeoutMs = 180
+): EnrichmentStep {
   const stepId = "first_buyers";
 
   return {
     stepId,
     timeoutMs,
     async run(input) {
+      const warnings: EnrichmentWarning[] = [];
+
       if (input.candidate.firstBuyerCount !== undefined) {
         return {
           skippedReason: "already_present",
@@ -47,22 +57,31 @@ export function createFirstBuyerEnrichmentStep(timeoutMs = 180): EnrichmentStep 
         };
       }
 
-      if (!input.rawEvent) {
-        return {
-          warnings: [
-            {
-              stepId,
-              code: "raw_event_unavailable",
-              message: "Raw event logs are unavailable for first-buyer enrichment"
+      if (input.rawEvent) {
+        const firstBuyerCount = extractFirstBuyerCountFromLogs(input.rawEvent.logs);
+        if (firstBuyerCount !== undefined) {
+          return {
+            patch: {
+              firstBuyerCount,
+              tagsToAdd: ["enriched:first_buyers"]
+            },
+            metadata: {
+              firstBuyerSource: "logs"
             }
-          ]
-        };
+          };
+        }
+      } else {
+        warnings.push({
+          stepId,
+          code: "raw_event_unavailable",
+          message: "Raw event logs are unavailable for first-buyer enrichment"
+        });
       }
 
-      const firstBuyerCount = extractFirstBuyerCountFromLogs(input.rawEvent.logs);
-      if (firstBuyerCount === undefined) {
+      if (!reader) {
         return {
           warnings: [
+            ...warnings,
             {
               stepId,
               code: "first_buyers_unavailable",
@@ -72,16 +91,38 @@ export function createFirstBuyerEnrichmentStep(timeoutMs = 180): EnrichmentStep 
         };
       }
 
+      const snapshot = await reader.getEarlyBuyerSnapshot({
+        mint: input.candidate.mint
+      });
+      if (snapshot?.firstBuyerCount === undefined) {
+        return {
+          warnings: [
+            ...warnings,
+            {
+              stepId,
+              code: "first_buyers_chain_unavailable",
+              message: "Bounded chain reader did not produce a first buyer count"
+            }
+          ],
+          metadata: {
+            firstBuyerSource: snapshot?.metadata.source ?? "unavailable",
+            boundedWindowScanned: snapshot?.boundedWindowScanned ?? 0,
+            parsedTransactions: snapshot?.parsedTransactions ?? 0
+          }
+        };
+      }
+
       return {
         patch: {
-          firstBuyerCount,
-          tagsToAdd: ["enriched:first_buyers"]
+          firstBuyerCount: snapshot.firstBuyerCount,
+          tagsToAdd: ["enriched:first_buyers_chain"]
         },
         metadata: {
-          firstBuyerSource: "logs"
+          firstBuyerSource: snapshot.metadata.source,
+          boundedWindowScanned: snapshot.boundedWindowScanned,
+          parsedTransactions: snapshot.parsedTransactions
         }
       };
     }
   };
 }
-

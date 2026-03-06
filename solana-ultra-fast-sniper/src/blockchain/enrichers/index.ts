@@ -19,10 +19,9 @@ export interface BuildEnrichmentStepsInput {
 export function buildDefaultEnrichmentSteps(input: BuildEnrichmentStepsInput): EnrichmentStep[] {
   return [
     createLiquidityEnrichmentStep(),
-    createFirstBuyerEnrichmentStep(),
+    createFirstBuyerEnrichmentStep(input.accountReaders),
     createTopHolderEnrichmentStep(input.accountReaders),
     createCreatorStatsEnrichmentStep(input.creatorsRepo),
     createSellabilityEnrichmentStep(input.jupiterAdapter, input.config.defaultSlippageBps)
   ];
 }
-

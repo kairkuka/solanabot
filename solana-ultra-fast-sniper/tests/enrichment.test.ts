@@ -271,7 +271,18 @@ describe("enrichment steps", () => {
 
   it("top holder enrichment patches percentage from reader", async () => {
     const step = createTopHolderEnrichmentStep({
-      getTop10HolderConcentrationPct: async () => 48.25
+      getHolderDistributionSnapshot: async () => ({
+        mint: "mint",
+        top10HolderPct: 48.25,
+        observedLargestAccounts: 10,
+        metadata: {
+          source: "chain",
+          cached: false,
+          complete: true,
+          observedAt: Date.now(),
+          warnings: []
+        }
+      })
     });
 
     const result = await step.run({
@@ -281,5 +292,44 @@ describe("enrichment steps", () => {
     });
 
     expect(result.patch?.top10HolderPct).toBe(48.25);
+  });
+
+  it("first buyer enrichment can fallback to chain reader when logs are insufficient", async () => {
+    const step = createFirstBuyerEnrichmentStep({
+      getEarlyBuyerSnapshot: async () => ({
+        mint: makeCandidate().mint,
+        firstBuyerCount: 27,
+        boundedWindowScanned: 8,
+        parsedTransactions: 8,
+        metadata: {
+          source: "chain",
+          cached: false,
+          complete: false,
+          observedAt: Date.now(),
+          warnings: []
+        }
+      })
+    });
+
+    const result = await step.run({
+      candidate: makeCandidate({
+        firstBuyerCount: undefined
+      }),
+      rawEvent: {
+        programId: "11111111111111111111111111111111",
+        signature: "sig",
+        slot: 1,
+        err: null,
+        logs: ["Program log: no first buyers key"],
+        receivedAt: Date.now(),
+        rawEventRef: {
+          source: "test.logs",
+          raw: "{}"
+        }
+      }
+    });
+
+    expect(result.patch?.firstBuyerCount).toBe(27);
+    expect(result.metadata?.firstBuyerSource).toBe("chain");
   });
 });
