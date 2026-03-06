@@ -1,5 +1,5 @@
 import { LAMPORTS_PER_SOL } from "../core/constants.js";
-import type { RiskDecision, TradeMode } from "../core/types.js";
+import type { NormalizedLiquiditySemantics, RiskDecision, TradeMode } from "../core/types.js";
 
 export interface RiskInput {
   mode: TradeMode;
@@ -16,6 +16,7 @@ export interface RiskInput {
   maxSlippageBps: number;
   estimatedPriceImpactBps?: number | undefined;
   maxPriceImpactBps: number;
+  liquiditySemantics?: NormalizedLiquiditySemantics | undefined;
   consecutiveExecutionFailures: number;
   cooldownAfterFailures: number;
   nowMs: number;
@@ -60,8 +61,33 @@ export function estimateWorstCaseLossUsd(
   return stopLoss + slippage;
 }
 
+function evaluateLiquidityRiskFlags(
+  semantics: NormalizedLiquiditySemantics | undefined
+): string[] {
+  if (!semantics || semantics.liquiditySignalKind === "unavailable") {
+    return ["liquidity_semantics_unavailable"];
+  }
+
+  const flags = new Set<string>();
+
+  if (semantics.signalAgreement === "divergent") {
+    flags.add("liquidity_signal_divergent");
+  }
+
+  if (semantics.confidence === "low" || semantics.confidence === "unavailable") {
+    flags.add("liquidity_confidence_low");
+  }
+
+  if (semantics.signalAgreement === "single_signal" && semantics.confidence === "medium") {
+    flags.add("liquidity_single_signal_medium_confidence");
+  }
+
+  return [...flags];
+}
+
 export function evaluateRisk(input: RiskInput): RiskDecision {
   const reasons: string[] = [];
+  const flags = evaluateLiquidityRiskFlags(input.liquiditySemantics);
 
   if (input.mode === "live" && !input.enableLiveTrading) {
     reasons.push("Live trading requested while ENABLE_LIVE_TRADING=false");
@@ -122,6 +148,7 @@ export function evaluateRisk(input: RiskInput): RiskDecision {
   return {
     allowed: reasons.length === 0,
     reasons,
+    flags,
     evaluatedAt: input.nowMs,
     estimatedWorstCaseLossUsd,
     requiredSlippageBps: input.requiredSlippageBps

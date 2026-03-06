@@ -64,6 +64,7 @@ export function createLiquidityEnrichmentStep(
             liquiditySource: snapshot?.metadata.source ?? "unavailable",
             liquidityStatus: snapshot?.metadata.status ?? "unavailable",
             liquiditySignalKind: snapshot?.liquiditySignalKind ?? "unavailable",
+            signalAgreement: snapshot?.signalAgreement ?? "unavailable",
             liquidityConfidence: snapshot?.confidence ?? "unavailable",
             launchMechanism: snapshot?.launchMechanism ?? "unknown",
             poolMechanism: snapshot?.poolMechanism ?? "unknown"
@@ -79,6 +80,7 @@ export function createLiquidityEnrichmentStep(
         metadata: {
           liquiditySource: snapshot.metadata.source,
           liquidityStatus: snapshot.metadata.status,
+          normalizedLiquiditySol: snapshot.normalizedLiquiditySol,
           liquiditySignalKind: snapshot.liquiditySignalKind,
           liquidityConfidence: snapshot.confidence,
           launchMechanism: snapshot.launchMechanism,

@@ -78,11 +78,29 @@ export interface ScoreFactor {
   contribution: number;
 }
 
+export type LiquiditySignalKind = "declared" | "observed" | "combined" | "unavailable";
+export type LiquiditySignalAgreement = "aligned" | "divergent" | "single_signal" | "unavailable";
+export type LiquiditySignalConfidence = "high" | "medium" | "low" | "unavailable";
+export type LaunchMechanismType = "bonding_curve" | "amm_pool" | "unknown";
+export type PoolMechanismType = "bonding_curve_pool" | "amm_pool" | "unknown";
+
+export interface NormalizedLiquiditySemantics {
+  normalizedLiquiditySol?: number | undefined;
+  declaredLaunchLiquiditySol?: number | undefined;
+  observedReserveLiquiditySol?: number | undefined;
+  liquiditySignalKind: LiquiditySignalKind;
+  signalAgreement: LiquiditySignalAgreement;
+  confidence: LiquiditySignalConfidence;
+  launchMechanism: LaunchMechanismType;
+  poolMechanism: PoolMechanismType;
+}
+
 export interface ScoreBreakdown {
   candidateId: string;
   totalScore: number;
   factors: ScoreFactor[];
   explanations: string[];
+  liquiditySemanticsAdjustment: number;
   scoredAt: number;
 }
 
@@ -121,6 +139,7 @@ export interface TradeIntent {
 export interface RiskDecision {
   allowed: boolean;
   reasons: string[];
+  flags: string[];
   evaluatedAt: number;
   estimatedWorstCaseLossUsd: number;
   requiredSlippageBps: number;

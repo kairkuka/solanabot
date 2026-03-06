@@ -1,4 +1,10 @@
-import type { CandidateToken, CreatorStats, ScoreBreakdown, ScoreFactor } from "../core/types.js";
+import type {
+  CandidateToken,
+  CreatorStats,
+  NormalizedLiquiditySemantics,
+  ScoreBreakdown,
+  ScoreFactor
+} from "../core/types.js";
 import { creatorReputationScore } from "./creatorReputation.js";
 
 function clamp01(value: number): number {
@@ -76,9 +82,83 @@ function buildFactor(
   };
 }
 
+const LIQUIDITY_SEMANTICS_ADJUSTMENT = {
+  combinedAlignedHigh: 3,
+  combinedAlignedMedium: 1.5,
+  singleSignalMedium: 0.75,
+  divergent: -3,
+  lowConfidence: -1.5,
+  unavailable: -0.5
+} as const;
+
+interface LiquiditySemanticsScoreAdjustment {
+  delta: number;
+  explanation: string;
+}
+
+function liquiditySemanticsAdjustment(
+  semantics: NormalizedLiquiditySemantics | undefined
+): LiquiditySemanticsScoreAdjustment {
+  if (!semantics || semantics.liquiditySignalKind === "unavailable") {
+    return {
+      delta: LIQUIDITY_SEMANTICS_ADJUSTMENT.unavailable,
+      explanation: "liquidity_semantics: unavailable signal, conservative penalty applied"
+    };
+  }
+
+  if (semantics.signalAgreement === "divergent") {
+    return {
+      delta: LIQUIDITY_SEMANTICS_ADJUSTMENT.divergent,
+      explanation: "liquidity_semantics: declared and observed liquidity diverge"
+    };
+  }
+
+  if (semantics.confidence === "low" || semantics.confidence === "unavailable") {
+    return {
+      delta: LIQUIDITY_SEMANTICS_ADJUSTMENT.lowConfidence,
+      explanation: "liquidity_semantics: low-confidence interpretation"
+    };
+  }
+
+  if (
+    semantics.liquiditySignalKind === "combined" &&
+    semantics.signalAgreement === "aligned" &&
+    semantics.confidence === "high"
+  ) {
+    return {
+      delta: LIQUIDITY_SEMANTICS_ADJUSTMENT.combinedAlignedHigh,
+      explanation: "liquidity_semantics: combined aligned signals with high confidence"
+    };
+  }
+
+  if (
+    semantics.liquiditySignalKind === "combined" &&
+    semantics.signalAgreement === "aligned" &&
+    semantics.confidence === "medium"
+  ) {
+    return {
+      delta: LIQUIDITY_SEMANTICS_ADJUSTMENT.combinedAlignedMedium,
+      explanation: "liquidity_semantics: combined aligned signals with medium confidence"
+    };
+  }
+
+  if (semantics.signalAgreement === "single_signal" && semantics.confidence === "medium") {
+    return {
+      delta: LIQUIDITY_SEMANTICS_ADJUSTMENT.singleSignalMedium,
+      explanation: "liquidity_semantics: only one liquidity signal available with medium confidence"
+    };
+  }
+
+  return {
+    delta: 0,
+    explanation: "liquidity_semantics: neutral"
+  };
+}
+
 export interface ScoreInput {
   candidate: CandidateToken;
   creatorStats?: CreatorStats | undefined;
+  liquiditySemantics?: NormalizedLiquiditySemantics | undefined;
   nowMs: number;
 }
 
@@ -98,11 +178,16 @@ export function scoreCandidate(input: ScoreInput): ScoreBreakdown {
   factors.push(buildFactor("momentum", 8, momentumScore(input.candidate.detectedAt, input.nowMs), explanations));
   factors.push(buildFactor("sellability", 12, sellabilityScore(input.candidate.sellable), explanations));
 
+  const liquiditySemantics = liquiditySemanticsAdjustment(input.liquiditySemantics);
+  explanations.push(
+    `${liquiditySemantics.explanation}; score delta ${liquiditySemantics.delta.toFixed(2)}`
+  );
+
   const totalScore = Math.max(
     0,
     Math.min(
       100,
-      factors.reduce((sum, factor) => sum + factor.contribution, 0)
+      factors.reduce((sum, factor) => sum + factor.contribution, 0) + liquiditySemantics.delta
     )
   );
 
@@ -111,6 +196,7 @@ export function scoreCandidate(input: ScoreInput): ScoreBreakdown {
     totalScore,
     factors,
     explanations,
+    liquiditySemanticsAdjustment: liquiditySemantics.delta,
     scoredAt: input.nowMs
   };
 }

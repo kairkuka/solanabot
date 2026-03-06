@@ -9,6 +9,7 @@ import type {
   CandidateDecisionRecord,
   EnrichmentSnapshot,
   CreatorStats,
+  NormalizedLiquiditySemantics,
   QuoteData,
   TradeIntent,
   TradeMode
@@ -116,6 +117,7 @@ export class StrategyPipeline {
     latencyTracker.markParsed(nowMs);
     let workingCandidate = candidate;
     let enrichment: EnrichmentSnapshot | undefined;
+    let liquiditySemantics: NormalizedLiquiditySemantics | undefined;
 
     await this.deps.metrics.increment("candidates_seen", 1);
     await this.deps.recorder.record(candidate);
@@ -125,6 +127,10 @@ export class StrategyPipeline {
         candidate
       });
       workingCandidate = enriched.candidate;
+      liquiditySemantics = extractLiquiditySemantics(
+        enriched.trace,
+        workingCandidate.initialLiquiditySol
+      );
       enrichment = toEnrichmentSnapshot(enriched.trace);
 
       this.deps.logger.info(
@@ -192,6 +198,7 @@ export class StrategyPipeline {
     const score = scoreCandidate({
       candidate: workingCandidate,
       creatorStats,
+      liquiditySemantics,
       nowMs: Date.now()
     });
     latencyTracker.markScored();
@@ -273,6 +280,7 @@ export class StrategyPipeline {
       maxSlippageBps: this.deps.config.maxSlippageBps,
       estimatedPriceImpactBps: preQuote?.priceImpactBps,
       maxPriceImpactBps: this.deps.config.maxPriceImpactBps,
+      liquiditySemantics,
       consecutiveExecutionFailures: this.consecutiveExecutionFailures,
       cooldownAfterFailures: this.deps.config.executionCooldownAfterFailures,
       nowMs: Date.now()
@@ -410,6 +418,64 @@ export class StrategyPipeline {
 }
 
 export const STATUS_OUTPUT_MINT = USDC_MINT;
+
+const LIQUIDITY_SIGNAL_KINDS = ["declared", "observed", "combined", "unavailable"] as const;
+const LIQUIDITY_SIGNAL_AGREEMENTS = ["aligned", "divergent", "single_signal", "unavailable"] as const;
+const LIQUIDITY_SIGNAL_CONFIDENCE = ["high", "medium", "low", "unavailable"] as const;
+const LAUNCH_MECHANISMS = ["bonding_curve", "amm_pool", "unknown"] as const;
+const POOL_MECHANISMS = ["bonding_curve_pool", "amm_pool", "unknown"] as const;
+
+function readEnumValue<T extends string>(
+  value: string | number | boolean | null | undefined,
+  allowed: readonly T[]
+): T | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  return (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+}
+
+function readOptionalNumber(value: string | number | boolean | null | undefined): number | undefined {
+  return typeof value === "number" ? value : undefined;
+}
+
+function extractLiquiditySemantics(
+  trace: EnrichmentTrace,
+  fallbackLiquiditySol: number | undefined
+): NormalizedLiquiditySemantics | undefined {
+  const liquidityStep = [...trace.steps].reverse().find((step) => step.stepId === "liquidity");
+  const metadata = liquidityStep?.metadata;
+  if (!metadata) {
+    return undefined;
+  }
+
+  const hasNormalizedKeys =
+    metadata.liquiditySignalKind !== undefined ||
+    metadata.signalAgreement !== undefined ||
+    metadata.liquidityConfidence !== undefined ||
+    metadata.launchMechanism !== undefined ||
+    metadata.poolMechanism !== undefined;
+
+  if (!hasNormalizedKeys) {
+    return undefined;
+  }
+
+  return {
+    normalizedLiquiditySol:
+      readOptionalNumber(metadata.normalizedLiquiditySol) ?? fallbackLiquiditySol,
+    declaredLaunchLiquiditySol: readOptionalNumber(metadata.declaredLiquiditySol),
+    observedReserveLiquiditySol: readOptionalNumber(metadata.observedLiquiditySol),
+    liquiditySignalKind:
+      readEnumValue(metadata.liquiditySignalKind, LIQUIDITY_SIGNAL_KINDS) ?? "unavailable",
+    signalAgreement:
+      readEnumValue(metadata.signalAgreement, LIQUIDITY_SIGNAL_AGREEMENTS) ?? "unavailable",
+    confidence:
+      readEnumValue(metadata.liquidityConfidence, LIQUIDITY_SIGNAL_CONFIDENCE) ?? "unavailable",
+    launchMechanism: readEnumValue(metadata.launchMechanism, LAUNCH_MECHANISMS) ?? "unknown",
+    poolMechanism: readEnumValue(metadata.poolMechanism, POOL_MECHANISMS) ?? "unknown"
+  };
+}
 
 function toEnrichmentSnapshot(trace: EnrichmentTrace): EnrichmentSnapshot {
   return {
