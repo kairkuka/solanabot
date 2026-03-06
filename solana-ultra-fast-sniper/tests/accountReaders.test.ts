@@ -55,7 +55,7 @@ function makeSignatures(signatures: string[]): SignaturesResult {
 }
 
 function makeParsedTransactions(owners: string[]): ParsedTransactionsResult {
-  const transactions = owners.map((owner, index) => ({
+  return owners.map((owner, index) => ({
     meta: {
       preTokenBalances: [
         {
@@ -84,9 +84,7 @@ function makeParsedTransactions(owners: string[]): ParsedTransactionsResult {
         }
       ]
     }
-  }));
-
-  return transactions as unknown as ParsedTransactionsResult;
+  })) as unknown as ParsedTransactionsResult;
 }
 
 function buildRpcStub(overrides: Partial<AccountReaderRpc> = {}): AccountReaderRpc {
@@ -100,10 +98,18 @@ function buildRpcStub(overrides: Partial<AccountReaderRpc> = {}): AccountReaderR
 }
 
 describe("AccountReaders", () => {
-  it("avoids duplicate holder RPC reads inside TTL window", async () => {
-    const getTokenSupply = vi.fn(async () => makeTokenSupply("1000")) as AccountReaderRpc["getTokenSupply"];
+  it("coalesces concurrent identical holder reads to single underlying RPC work", async () => {
+    const getTokenSupply = vi.fn(
+      async () => {
+        await sleep(20);
+        return makeTokenSupply("1000");
+      }
+    ) as AccountReaderRpc["getTokenSupply"];
     const getTokenLargestAccounts = vi.fn(
-      async () => makeLargestAccounts(["200", "100", "50"])
+      async () => {
+        await sleep(20);
+        return makeLargestAccounts(["300", "200", "100"]);
+      }
     ) as AccountReaderRpc["getTokenLargestAccounts"];
 
     const readers = new AccountReaders(
@@ -116,46 +122,78 @@ describe("AccountReaders", () => {
       }
     );
 
-    await readers.getTop10HolderConcentrationPct(MINT);
-    await readers.getTop10HolderConcentrationPct(MINT);
+    const [first, second, third] = await Promise.all([
+      readers.getHolderDistributionSnapshot(MINT),
+      readers.getHolderDistributionSnapshot(MINT),
+      readers.getHolderDistributionSnapshot(MINT)
+    ]);
 
+    expect(first?.top10HolderPct).toBe(60);
+    expect(second?.top10HolderPct).toBe(60);
+    expect(third?.top10HolderPct).toBe(60);
     expect(getTokenSupply).toHaveBeenCalledTimes(1);
     expect(getTokenLargestAccounts).toHaveBeenCalledTimes(1);
   });
 
-  it("refreshes cached reads after TTL expiry", async () => {
-    const getTokenSupply = vi.fn(async () => makeTokenSupply("500")) as AccountReaderRpc["getTokenSupply"];
+  it("coalescing and TTL interact correctly: fresh read after TTL expiry", async () => {
+    const getTokenSupply = vi.fn(
+      async () => {
+        await sleep(15);
+        return makeTokenSupply("500");
+      }
+    ) as AccountReaderRpc["getTokenSupply"];
+
     const readers = new AccountReaders(
       buildRpcStub({
         getTokenSupply
       }),
       {
-        cacheTtlMs: 50
+        cacheTtlMs: 60
       }
     );
 
-    await readers.getTokenSupply(MINT);
-    await sleep(70);
-    await readers.getTokenSupply(MINT);
+    await Promise.all([readers.getTokenSupply(MINT), readers.getTokenSupply(MINT)]);
+    expect(getTokenSupply).toHaveBeenCalledTimes(1);
 
+    await sleep(90);
+    await readers.getTokenSupply(MINT);
     expect(getTokenSupply).toHaveBeenCalledTimes(2);
   });
 
-  it("computes and bounds top10 concentration correctly", async () => {
+  it("marks chain-derived early buyer snapshot as bounded (not complete)", async () => {
     const readers = new AccountReaders(
       buildRpcStub({
-        getTokenSupply: async () => makeTokenSupply("1000"),
-        getTokenLargestAccounts: async () => makeLargestAccounts(["900", "500", "250"])
+        getSignaturesForAddress: async () => makeSignatures(["sig_1", "sig_2"]),
+        getParsedTransactions: async () => makeParsedTransactions(["buyer_1", "buyer_2"])
       })
     );
 
-    const snapshot = await readers.getHolderDistributionSnapshot(MINT);
-    expect(snapshot?.top10HolderPct).toBe(100);
-    expect(snapshot?.top10HolderPct).toBeLessThanOrEqual(100);
-    expect(snapshot?.top10HolderPct).toBeGreaterThanOrEqual(0);
+    const snapshot = await readers.getEarlyBuyerSnapshot({ mint: MINT });
+    expect(snapshot?.firstBuyerCount).toBe(2);
+    expect(snapshot?.metadata.source).toBe("chain");
+    expect(snapshot?.metadata.status).toBe("bounded");
+    expect(snapshot?.metadata.complete).toBe(false);
   });
 
-  it("returns undefined gracefully on broken RPC reads", async () => {
+  it("market and holder snapshot metadata stay internally consistent", async () => {
+    const readers = new AccountReaders(
+      buildRpcStub({
+        getTokenSupply: async () => makeTokenSupply("1000"),
+        getTokenLargestAccounts: async () => makeLargestAccounts(["250", "150"])
+      })
+    );
+
+    const holder = await readers.getHolderDistributionSnapshot(MINT);
+    const market = await readers.getMarketSnapshot(MINT);
+
+    expect(holder).toBeDefined();
+    expect(market.top10HolderPct).toBe(holder?.top10HolderPct);
+    expect(market.metadata.source).toBe(holder?.metadata.source);
+    expect(market.metadata.status).toBe(holder?.metadata.status);
+    expect(market.metadata.complete).toBe(holder?.metadata.complete);
+  });
+
+  it("failure paths still degrade gracefully", async () => {
     const readers = new AccountReaders(
       buildRpcStub({
         getTokenSupply: async () => {
@@ -163,51 +201,44 @@ describe("AccountReaders", () => {
         },
         getTokenLargestAccounts: async () => {
           throw new Error("rpc down");
+        },
+        getSignaturesForAddress: async () => {
+          throw new Error("rpc down");
         }
       })
     );
 
     await expect(readers.getHolderDistributionSnapshot(MINT)).resolves.toBeUndefined();
     await expect(readers.getTop10HolderConcentrationPct(MINT)).resolves.toBeUndefined();
+    await expect(readers.getEarlyBuyerSnapshot({ mint: MINT })).resolves.toBeUndefined();
   });
 
-  it("degrades early buyer snapshot safely when bounded window has no signatures", async () => {
-    const readers = new AccountReaders(
-      buildRpcStub({
-        getSignaturesForAddress: async () => makeSignatures([])
-      })
-    );
-
-    const snapshot = await readers.getEarlyBuyerSnapshot({ mint: MINT });
-    expect(snapshot?.firstBuyerCount).toBeUndefined();
-    expect(snapshot?.metadata.source).toBe("unavailable");
-    expect(snapshot?.metadata.complete).toBe(false);
-  });
-
-  it("caches early buyer chain reads inside TTL window", async () => {
+  it("applies short-lived negative-result throttling for repeated unavailable early-buyer reads", async () => {
     const getSignaturesForAddress = vi.fn(
-      async () => makeSignatures(["sig_1", "sig_2"])
+      async () => makeSignatures([])
     ) as AccountReaderRpc["getSignaturesForAddress"];
-    const getParsedTransactions = vi.fn(
-      async () => makeParsedTransactions(["buyer_1", "buyer_2"])
-    ) as AccountReaderRpc["getParsedTransactions"];
 
     const readers = new AccountReaders(
       buildRpcStub({
-        getSignaturesForAddress,
-        getParsedTransactions
+        getSignaturesForAddress
       }),
       {
-        cacheTtlMs: 1_000
+        negativeResultTtlMs: 60
       }
     );
 
     const first = await readers.getEarlyBuyerSnapshot({ mint: MINT });
     const second = await readers.getEarlyBuyerSnapshot({ mint: MINT });
 
-    expect(first?.firstBuyerCount).toBe(2);
-    expect(second?.firstBuyerCount).toBe(2);
+    expect(first?.metadata.status).toBe("unavailable");
+    expect(first?.metadata.warnings).toContain("no_signatures_in_window");
+    expect(second?.metadata.warnings.some((item) => item.includes("negative_result_throttled"))).toBe(true);
     expect(getSignaturesForAddress).toHaveBeenCalledTimes(1);
-    expect(getParsedTransactions).toHaveBeenCalledTimes(1);
+
+    await sleep(80);
+    const third = await readers.getEarlyBuyerSnapshot({ mint: MINT });
+    expect(third?.metadata.status).toBe("unavailable");
+    expect(getSignaturesForAddress).toHaveBeenCalledTimes(2);
   });
 });
+

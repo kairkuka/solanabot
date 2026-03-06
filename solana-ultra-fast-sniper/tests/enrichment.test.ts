@@ -277,6 +277,7 @@ describe("enrichment steps", () => {
         observedLargestAccounts: 10,
         metadata: {
           source: "chain",
+          status: "complete",
           cached: false,
           complete: true,
           observedAt: Date.now(),
@@ -303,6 +304,7 @@ describe("enrichment steps", () => {
         parsedTransactions: 8,
         metadata: {
           source: "chain",
+          status: "bounded",
           cached: false,
           complete: false,
           observedAt: Date.now(),

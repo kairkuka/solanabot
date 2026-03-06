@@ -45,6 +45,7 @@ export function createTopHolderEnrichmentStep(
         },
         metadata: {
           topHolderSource: holderSnapshot?.metadata.source ?? "unavailable",
+          holderSnapshotStatus: holderSnapshot?.metadata.status ?? "unavailable",
           observedLargestAccounts: holderSnapshot?.observedLargestAccounts ?? 0,
           holderSnapshotComplete: holderSnapshot?.metadata.complete ?? false
         }

@@ -1,7 +1,9 @@
 export type ReaderDataSource = "chain" | "unavailable";
+export type ReaderResultStatus = "complete" | "bounded" | "partial" | "unavailable";
 
 export interface ReaderResultMetadata {
   source: ReaderDataSource;
+  status: ReaderResultStatus;
   cached: boolean;
   complete: boolean;
   observedAt: number;
@@ -38,4 +40,3 @@ export interface EarlyBuyerReadInput {
   maxSignatures?: number | undefined;
   maxParsedTransactions?: number | undefined;
 }
-

@@ -5,16 +5,17 @@ import type {
   EarlyBuyerReadInput,
   HolderDistributionSnapshot,
   ReaderResultMetadata,
+  ReaderResultStatus,
   TokenMarketSnapshot
 } from "./readers/types.js";
 
 const DEFAULT_CACHE_TTL_MS = 2_500;
+const DEFAULT_NEGATIVE_RESULT_TTL_MS = 300;
 const DEFAULT_MAX_CACHE_ENTRIES = 512;
 const DEFAULT_COMMITMENT: Commitment = "processed";
 const DEFAULT_EARLY_BUYER_SIGNATURE_LIMIT = 16;
 const DEFAULT_EARLY_BUYER_TX_LIMIT = 12;
 
-type TokenSupplyResult = Awaited<ReturnType<Connection["getTokenSupply"]>>;
 type LargestAccountsResult = Awaited<ReturnType<Connection["getTokenLargestAccounts"]>>;
 type SignaturesResult = Awaited<ReturnType<Connection["getSignaturesForAddress"]>>;
 type ParsedTransactionsResult = Awaited<ReturnType<Connection["getParsedTransactions"]>>;
@@ -34,6 +35,7 @@ export interface AccountReaderRpc {
 
 export interface AccountReadersOptions {
   cacheTtlMs?: number | undefined;
+  negativeResultTtlMs?: number | undefined;
   maxCacheEntries?: number | undefined;
   commitment?: Commitment | undefined;
   finality?: "confirmed" | "finalized" | undefined;
@@ -74,9 +76,35 @@ function clampInteger(value: number | undefined, fallback: number, min: number, 
   return candidate;
 }
 
+function uniqueWarnings(warnings: string[]): string[] {
+  return [...new Set(warnings)];
+}
+
+function buildCacheKey(prefix: string, mint: string, suffix?: string): string {
+  return suffix ? `${prefix}:${mint}:${suffix}` : `${prefix}:${mint}`;
+}
+
+function buildMetadata(input: {
+  source: ReaderResultMetadata["source"];
+  status: ReaderResultStatus;
+  observedAt?: number;
+  warnings?: string[];
+  cached?: boolean;
+}): ReaderResultMetadata {
+  return {
+    source: input.source,
+    status: input.status,
+    cached: input.cached ?? false,
+    complete: input.status === "complete",
+    observedAt: input.observedAt ?? Date.now(),
+    warnings: uniqueWarnings(input.warnings ?? [])
+  };
+}
+
 function cloneMetadata(metadata: ReaderResultMetadata, cached: boolean): ReaderResultMetadata {
   return {
     source: metadata.source,
+    status: metadata.status,
     cached,
     complete: metadata.complete,
     observedAt: metadata.observedAt,
@@ -118,17 +146,31 @@ function cloneMarketSnapshot(snapshot: TokenMarketSnapshot, cached: boolean): To
   };
 }
 
-function uniqueWarnings(warnings: string[]): string[] {
-  return [...new Set(warnings)];
-}
-
-function buildCacheKey(prefix: string, mint: string, suffix?: string): string {
-  return suffix ? `${prefix}:${mint}:${suffix}` : `${prefix}:${mint}`;
+function buildUnavailableBuyerSnapshot(input: {
+  mint: string;
+  boundedWindowScanned: number;
+  parsedTransactions: number;
+  warnings: string[];
+}): BuyerActivitySnapshot {
+  return {
+    mint: input.mint,
+    firstBuyerCount: undefined,
+    boundedWindowScanned: input.boundedWindowScanned,
+    parsedTransactions: input.parsedTransactions,
+    metadata: buildMetadata({
+      source: "unavailable",
+      status: "unavailable",
+      warnings: input.warnings
+    })
+  };
 }
 
 export class AccountReaders {
   private readonly cache: TtlCache<unknown>;
+  private readonly negativeResultThrottle: TtlCache<string>;
+  private readonly inFlight = new Map<string, Promise<unknown>>();
   private readonly cacheTtlMs: number;
+  private readonly negativeResultTtlMs: number;
   private readonly commitment: Commitment;
   private readonly finality: "confirmed" | "finalized";
   private readonly earlyBuyerSignatureLimit: number;
@@ -139,9 +181,21 @@ export class AccountReaders {
     options: AccountReadersOptions = {}
   ) {
     this.cacheTtlMs = clampInteger(options.cacheTtlMs, DEFAULT_CACHE_TTL_MS, 50, 60_000);
+    this.negativeResultTtlMs = clampInteger(
+      options.negativeResultTtlMs,
+      DEFAULT_NEGATIVE_RESULT_TTL_MS,
+      25,
+      5_000
+    );
+    const maxEntries = clampInteger(options.maxCacheEntries, DEFAULT_MAX_CACHE_ENTRIES, 32, 10_000);
+
     this.cache = new TtlCache<unknown>({
       defaultTtlMs: this.cacheTtlMs,
-      maxEntries: clampInteger(options.maxCacheEntries, DEFAULT_MAX_CACHE_ENTRIES, 32, 10_000)
+      maxEntries
+    });
+    this.negativeResultThrottle = new TtlCache<string>({
+      defaultTtlMs: this.negativeResultTtlMs,
+      maxEntries
     });
     this.commitment = options.commitment ?? DEFAULT_COMMITMENT;
     this.finality =
@@ -172,16 +226,23 @@ export class AccountReaders {
       return undefined;
     }
 
-    try {
-      const response = await this.connection.getTokenSupply(mintKey, this.commitment);
-      const supply = toBigInt(response.value.amount);
-      if (supply !== undefined) {
-        this.cache.set(cacheKey, supply, this.cacheTtlMs);
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey);
+      if (typeof secondCacheHit === "bigint") {
+        return secondCacheHit;
       }
-      return supply;
-    } catch {
-      return undefined;
-    }
+
+      try {
+        const response = await this.connection.getTokenSupply(mintKey, this.commitment);
+        const supply = toBigInt(response.value.amount);
+        if (supply !== undefined) {
+          this.cache.set(cacheKey, supply, this.cacheTtlMs);
+        }
+        return supply;
+      } catch {
+        return undefined;
+      }
+    });
   }
 
   async getTop10HolderConcentrationPct(mint: string): Promise<number | undefined> {
@@ -196,66 +257,75 @@ export class AccountReaders {
       return cloneHolderSnapshot(cached, true);
     }
 
-    const largestAccounts = await this.getLargestAccounts(mint);
-    const supply = await this.getTokenSupply(mint);
-
-    if (!largestAccounts && supply === undefined) {
-      return undefined;
-    }
-
-    const warnings: string[] = [];
-    const observedLargestAccounts = largestAccounts?.value.length ?? 0;
-
-    let top10HolderPct: number | undefined;
-    if (!largestAccounts) {
-      warnings.push("largest_accounts_unavailable");
-    } else if (supply === undefined) {
-      warnings.push("supply_unavailable_for_top10");
-    } else if (supply <= 0n) {
-      warnings.push("supply_zero");
-    } else {
-      let top10Total = 0n;
-      for (const account of largestAccounts.value.slice(0, 10)) {
-        const amount = toBigInt(account.amount);
-        if (amount === undefined) {
-          warnings.push("invalid_largest_account_amount");
-          continue;
-        }
-        top10Total += amount;
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as HolderDistributionSnapshot | undefined;
+      if (secondCacheHit) {
+        return cloneHolderSnapshot(secondCacheHit, true);
       }
 
-      const ratioBps = Number((top10Total * 10_000n) / supply);
-      if (Number.isFinite(ratioBps)) {
-        top10HolderPct = clampPercentage(ratioBps / 100);
+      const [largestAccounts, supply] = await Promise.all([
+        this.getLargestAccounts(mint),
+        this.getTokenSupply(mint)
+      ]);
+
+      if (!largestAccounts && supply === undefined) {
+        return undefined;
+      }
+
+      const warnings: string[] = [];
+      const observedLargestAccounts = largestAccounts?.value.length ?? 0;
+
+      let top10HolderPct: number | undefined;
+      if (!largestAccounts) {
+        warnings.push("largest_accounts_unavailable");
+      } else if (supply === undefined) {
+        warnings.push("supply_unavailable_for_top10");
+      } else if (supply <= 0n) {
+        warnings.push("supply_zero");
       } else {
-        warnings.push("top10_ratio_overflow");
+        let top10Total = 0n;
+        for (const account of largestAccounts.value.slice(0, 10)) {
+          const amount = toBigInt(account.amount);
+          if (amount === undefined) {
+            warnings.push("invalid_largest_account_amount");
+            continue;
+          }
+          top10Total += amount;
+        }
+
+        const ratioBps = Number((top10Total * 10_000n) / supply);
+        if (Number.isFinite(ratioBps)) {
+          top10HolderPct = clampPercentage(ratioBps / 100);
+        } else {
+          warnings.push("top10_ratio_overflow");
+        }
       }
-    }
 
-    if (supply === undefined) {
-      warnings.push("supply_unavailable");
-    }
-
-    const snapshot: HolderDistributionSnapshot = {
-      mint,
-      supply,
-      holderCount: undefined,
-      top10HolderPct,
-      observedLargestAccounts,
-      metadata: {
-        source: "chain",
-        cached: false,
-        complete: supply !== undefined && top10HolderPct !== undefined,
-        observedAt: Date.now(),
-        warnings: uniqueWarnings(warnings)
+      const status: ReaderResultStatus =
+        supply !== undefined && top10HolderPct !== undefined ? "complete" : "partial";
+      if (supply === undefined) {
+        warnings.push("supply_unavailable");
       }
-    };
 
-    if (snapshot.supply !== undefined || snapshot.top10HolderPct !== undefined || observedLargestAccounts > 0) {
-      this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
-    }
+      const snapshot: HolderDistributionSnapshot = {
+        mint,
+        supply,
+        holderCount: undefined,
+        top10HolderPct,
+        observedLargestAccounts,
+        metadata: buildMetadata({
+          source: "chain",
+          status,
+          warnings
+        })
+      };
 
-    return snapshot;
+      if (snapshot.supply !== undefined || snapshot.top10HolderPct !== undefined || observedLargestAccounts > 0) {
+        this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
+      }
+
+      return cloneHolderSnapshot(snapshot, false);
+    });
   }
 
   async getEarlyBuyerSnapshot(input: EarlyBuyerReadInput): Promise<BuyerActivitySnapshot | undefined> {
@@ -282,142 +352,159 @@ export class AccountReaders {
       return cloneBuyerSnapshot(cached, true);
     }
 
+    const throttleKey = buildCacheKey("early_buyers_negative", input.mint, `${maxSignatures}:${maxParsedTransactions}`);
+    const throttledReason = this.negativeResultThrottle.get(throttleKey);
+    if (throttledReason) {
+      return buildUnavailableBuyerSnapshot({
+        mint: input.mint,
+        boundedWindowScanned: 0,
+        parsedTransactions: 0,
+        warnings: [`negative_result_throttled:${throttledReason}`]
+      });
+    }
+
     const mintKey = this.toMintKey(input.mint);
     if (!mintKey) {
       return undefined;
     }
 
-    const signatures = await this.safeRead<SignaturesResult>(() =>
-      this.connection.getSignaturesForAddress(
-        mintKey,
-        { limit: maxSignatures },
-        this.finality
-      )
-    );
-    if (!signatures) {
-      return undefined;
-    }
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as BuyerActivitySnapshot | undefined;
+      if (secondCacheHit) {
+        return cloneBuyerSnapshot(secondCacheHit, true);
+      }
 
-    if (signatures.length === 0) {
-      return {
-        mint: input.mint,
-        firstBuyerCount: undefined,
-        boundedWindowScanned: 0,
-        parsedTransactions: 0,
-        metadata: {
-          source: "unavailable",
-          cached: false,
-          complete: false,
-          observedAt: Date.now(),
+      const secondThrottleReason = this.negativeResultThrottle.get(throttleKey);
+      if (secondThrottleReason) {
+        return buildUnavailableBuyerSnapshot({
+          mint: input.mint,
+          boundedWindowScanned: 0,
+          parsedTransactions: 0,
+          warnings: [`negative_result_throttled:${secondThrottleReason}`]
+        });
+      }
+
+      const signatures = await this.safeRead<SignaturesResult>(() =>
+        this.connection.getSignaturesForAddress(
+          mintKey,
+          { limit: maxSignatures },
+          this.finality
+        )
+      );
+      if (!signatures) {
+        return undefined;
+      }
+
+      if (signatures.length === 0) {
+        this.negativeResultThrottle.set(throttleKey, "no_signatures_in_window", this.negativeResultTtlMs);
+        return buildUnavailableBuyerSnapshot({
+          mint: input.mint,
+          boundedWindowScanned: 0,
+          parsedTransactions: 0,
           warnings: ["no_signatures_in_window"]
-        }
-      };
-    }
+        });
+      }
 
-    const signatureIds = signatures
-      .slice(0, maxParsedTransactions)
-      .map((item) => item.signature)
-      .filter((signature) => signature.length > 0);
+      const signatureIds = signatures
+        .slice(0, maxParsedTransactions)
+        .map((item) => item.signature)
+        .filter((signature) => signature.length > 0);
 
-    if (signatureIds.length === 0) {
-      return {
-        mint: input.mint,
-        firstBuyerCount: undefined,
-        boundedWindowScanned: signatures.length,
-        parsedTransactions: 0,
-        metadata: {
-          source: "unavailable",
-          cached: false,
-          complete: false,
-          observedAt: Date.now(),
+      if (signatureIds.length === 0) {
+        this.negativeResultThrottle.set(
+          throttleKey,
+          "signatures_missing_identifiers",
+          this.negativeResultTtlMs
+        );
+        return buildUnavailableBuyerSnapshot({
+          mint: input.mint,
+          boundedWindowScanned: signatures.length,
+          parsedTransactions: 0,
           warnings: ["signatures_missing_identifiers"]
-        }
-      };
-    }
-
-    const parsedTransactions = await this.safeRead<ParsedTransactionsResult>(() =>
-      this.connection.getParsedTransactions(signatureIds, this.finality)
-    );
-    if (!parsedTransactions) {
-      return undefined;
-    }
-
-    const buyers = new Set<string>();
-    let parsedTxCount = 0;
-    const warnings: string[] = [];
-
-    for (const tx of parsedTransactions) {
-      if (!tx?.meta) {
-        warnings.push("transaction_meta_unavailable");
-        continue;
+        });
       }
 
-      parsedTxCount += 1;
-      const preByAccountIndex = new Map<number, bigint>();
-
-      for (const preBalance of tx.meta.preTokenBalances ?? []) {
-        if (preBalance.mint !== input.mint || preBalance.accountIndex === undefined) {
-          continue;
-        }
-        const amount = toBigInt(preBalance.uiTokenAmount.amount);
-        if (amount !== undefined) {
-          preByAccountIndex.set(preBalance.accountIndex, amount);
-        }
+      const parsedTransactions = await this.safeRead<ParsedTransactionsResult>(() =>
+        this.connection.getParsedTransactions(signatureIds, this.finality)
+      );
+      if (!parsedTransactions) {
+        return undefined;
       }
 
-      for (const postBalance of tx.meta.postTokenBalances ?? []) {
-        if (
-          postBalance.mint !== input.mint ||
-          postBalance.accountIndex === undefined ||
-          !postBalance.owner
-        ) {
+      const buyers = new Set<string>();
+      let parsedTxCount = 0;
+      const warnings: string[] = [];
+
+      for (const tx of parsedTransactions) {
+        if (!tx?.meta) {
+          warnings.push("transaction_meta_unavailable");
           continue;
         }
 
-        const postAmount = toBigInt(postBalance.uiTokenAmount.amount);
-        if (postAmount === undefined) {
-          continue;
+        parsedTxCount += 1;
+        const preByAccountIndex = new Map<number, bigint>();
+
+        for (const preBalance of tx.meta.preTokenBalances ?? []) {
+          if (preBalance.mint !== input.mint || preBalance.accountIndex === undefined) {
+            continue;
+          }
+
+          const amount = toBigInt(preBalance.uiTokenAmount.amount);
+          if (amount !== undefined) {
+            preByAccountIndex.set(preBalance.accountIndex, amount);
+          }
         }
 
-        const preAmount = preByAccountIndex.get(postBalance.accountIndex) ?? 0n;
-        if (postAmount > preAmount) {
-          buyers.add(postBalance.owner);
+        for (const postBalance of tx.meta.postTokenBalances ?? []) {
+          if (
+            postBalance.mint !== input.mint ||
+            postBalance.accountIndex === undefined ||
+            !postBalance.owner
+          ) {
+            continue;
+          }
+
+          const postAmount = toBigInt(postBalance.uiTokenAmount.amount);
+          if (postAmount === undefined) {
+            continue;
+          }
+
+          const preAmount = preByAccountIndex.get(postBalance.accountIndex) ?? 0n;
+          if (postAmount > preAmount) {
+            buyers.add(postBalance.owner);
+          }
         }
       }
-    }
 
-    if (parsedTxCount === 0) {
-      return {
-        mint: input.mint,
-        firstBuyerCount: undefined,
-        boundedWindowScanned: signatures.length,
-        parsedTransactions: 0,
-        metadata: {
-          source: "unavailable",
-          cached: false,
-          complete: false,
-          observedAt: Date.now(),
+      if (parsedTxCount === 0) {
+        this.negativeResultThrottle.set(
+          throttleKey,
+          "parsed_transactions_unavailable",
+          this.negativeResultTtlMs
+        );
+        return buildUnavailableBuyerSnapshot({
+          mint: input.mint,
+          boundedWindowScanned: signatures.length,
+          parsedTransactions: 0,
           warnings: uniqueWarnings([...warnings, "parsed_transactions_unavailable"])
-        }
-      };
-    }
-
-    const snapshot: BuyerActivitySnapshot = {
-      mint: input.mint,
-      firstBuyerCount: buyers.size,
-      boundedWindowScanned: signatures.length,
-      parsedTransactions: parsedTxCount,
-      metadata: {
-        source: "chain",
-        cached: false,
-        complete: false,
-        observedAt: Date.now(),
-        warnings: uniqueWarnings(warnings)
+        });
       }
-    };
 
-    this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
-    return snapshot;
+      const snapshot: BuyerActivitySnapshot = {
+        mint: input.mint,
+        firstBuyerCount: buyers.size,
+        boundedWindowScanned: signatures.length,
+        parsedTransactions: parsedTxCount,
+        metadata: buildMetadata({
+          source: "chain",
+          status: "bounded",
+          warnings
+        })
+      };
+
+      this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
+      return cloneBuyerSnapshot(snapshot, false);
+    });
   }
 
   async getMarketSnapshot(mint: string): Promise<TokenMarketSnapshot> {
@@ -427,38 +514,43 @@ export class AccountReaders {
       return cloneMarketSnapshot(cached, true);
     }
 
-    const holderSnapshot = await this.getHolderDistributionSnapshot(mint);
-    if (!holderSnapshot) {
-      return {
-        mint,
-        metadata: {
-          source: "unavailable",
-          cached: false,
-          complete: false,
-          observedAt: Date.now(),
-          warnings: ["holder_distribution_unavailable"]
-        }
-      };
-    }
-
-    const snapshot: TokenMarketSnapshot = {
-      mint,
-      supply: holderSnapshot.supply,
-      holderCount: holderSnapshot.holderCount,
-      top10HolderPct: holderSnapshot.top10HolderPct,
-      metadata: {
-        source: holderSnapshot.metadata.source,
-        cached: false,
-        complete: holderSnapshot.metadata.complete,
-        observedAt: holderSnapshot.metadata.observedAt,
-        warnings: [...holderSnapshot.metadata.warnings]
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as TokenMarketSnapshot | undefined;
+      if (secondCacheHit) {
+        return cloneMarketSnapshot(secondCacheHit, true);
       }
-    };
 
-    if (snapshot.supply !== undefined || snapshot.top10HolderPct !== undefined) {
-      this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
-    }
-    return snapshot;
+      const holderSnapshot = await this.getHolderDistributionSnapshot(mint);
+      if (!holderSnapshot) {
+        return {
+          mint,
+          metadata: buildMetadata({
+            source: "unavailable",
+            status: "unavailable",
+            warnings: ["holder_distribution_unavailable"]
+          })
+        };
+      }
+
+      const snapshot: TokenMarketSnapshot = {
+        mint,
+        supply: holderSnapshot.supply,
+        holderCount: holderSnapshot.holderCount,
+        top10HolderPct: holderSnapshot.top10HolderPct,
+        metadata: buildMetadata({
+          source: holderSnapshot.metadata.source,
+          status: holderSnapshot.metadata.status,
+          observedAt: holderSnapshot.metadata.observedAt,
+          warnings: holderSnapshot.metadata.warnings
+        })
+      };
+
+      if (snapshot.supply !== undefined || snapshot.top10HolderPct !== undefined) {
+        this.cache.set(cacheKey, snapshot, this.cacheTtlMs);
+      }
+
+      return cloneMarketSnapshot(snapshot, false);
+    });
   }
 
   private async getLargestAccounts(mint: string): Promise<LargestAccountsResult | undefined> {
@@ -473,12 +565,35 @@ export class AccountReaders {
       return undefined;
     }
 
+    return this.coalescedRead(cacheKey, async () => {
+      const secondCacheHit = this.cache.get(cacheKey) as LargestAccountsResult | undefined;
+      if (secondCacheHit) {
+        return secondCacheHit;
+      }
+
+      try {
+        const result = await this.connection.getTokenLargestAccounts(mintKey, this.commitment);
+        this.cache.set(cacheKey, result, this.cacheTtlMs);
+        return result;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
+  private async coalescedRead<T>(key: string, readFn: () => Promise<T>): Promise<T> {
+    const existing = this.inFlight.get(key) as Promise<T> | undefined;
+    if (existing) {
+      return existing;
+    }
+
+    const pending = (async () => readFn())();
+    this.inFlight.set(key, pending as Promise<unknown>);
+
     try {
-      const result = await this.connection.getTokenLargestAccounts(mintKey, this.commitment);
-      this.cache.set(cacheKey, result, this.cacheTtlMs);
-      return result;
-    } catch {
-      return undefined;
+      return await pending;
+    } finally {
+      this.inFlight.delete(key);
     }
   }
 
@@ -504,5 +619,7 @@ export type {
   EarlyBuyerReadInput,
   HolderDistributionSnapshot,
   ReaderResultMetadata,
+  ReaderResultStatus,
   TokenMarketSnapshot
 } from "./readers/types.js";
+

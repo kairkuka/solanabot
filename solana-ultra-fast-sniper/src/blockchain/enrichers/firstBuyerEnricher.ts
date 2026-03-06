@@ -106,6 +106,7 @@ export function createFirstBuyerEnrichmentStep(
           ],
           metadata: {
             firstBuyerSource: snapshot?.metadata.source ?? "unavailable",
+            buyerSnapshotStatus: snapshot?.metadata.status ?? "unavailable",
             boundedWindowScanned: snapshot?.boundedWindowScanned ?? 0,
             parsedTransactions: snapshot?.parsedTransactions ?? 0
           }
@@ -119,6 +120,7 @@ export function createFirstBuyerEnrichmentStep(
         },
         metadata: {
           firstBuyerSource: snapshot.metadata.source,
+          buyerSnapshotStatus: snapshot.metadata.status,
           boundedWindowScanned: snapshot.boundedWindowScanned,
           parsedTransactions: snapshot.parsedTransactions
         }
