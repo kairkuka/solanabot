@@ -13,6 +13,7 @@
     "status": "tsx src/scripts/status.ts",
     "decision:analytics": "tsx src/scripts/decision-analytics.ts",
     "decision:export": "tsx src/scripts/decision-export.ts",
+    "ops:report": "tsx src/scripts/ops-report.ts",
     "test": "vitest run"
   },
   "dependencies": {

@@ -15,6 +15,10 @@ export interface DecisionCliRunResult {
   output: string;
 }
 
+export interface DecisionCliRunOptions {
+  commandName?: string;
+}
+
 function buildFilterError(commandName: string, errors: string[]): string {
   return [`Invalid filters: ${errors.join("; ")}`, buildDecisionFilterUsage(commandName)].join("\n");
 }
@@ -39,9 +43,13 @@ function parseQueryOrError(
 
 export async function runDecisionAnalyticsCli(
   runtime: DecisionCliRuntime,
-  args: string[]
+  args: string[],
+  options: DecisionCliRunOptions = {}
 ): Promise<DecisionCliRunResult> {
-  const parsed = parseQueryOrError(args, "npm run decision:analytics --");
+  const parsed = parseQueryOrError(
+    args,
+    options.commandName ?? "npm run decision:analytics --"
+  );
   if (!parsed.ok) {
     return {
       ok: false,
@@ -57,9 +65,13 @@ export async function runDecisionAnalyticsCli(
 
 export async function runDecisionExportCli(
   runtime: DecisionCliRuntime,
-  args: string[]
+  args: string[],
+  options: DecisionCliRunOptions = {}
 ): Promise<DecisionCliRunResult> {
-  const parsed = parseQueryOrError(args, "npm run decision:export --");
+  const parsed = parseQueryOrError(
+    args,
+    options.commandName ?? "npm run decision:export --"
+  );
   if (!parsed.ok) {
     return {
       ok: false,
