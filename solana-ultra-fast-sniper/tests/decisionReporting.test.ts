@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   aggregateDecisionSummaryAnalytics,
   filterDecisionHistorySummaries,
+  formatDecisionSummaryAnalytics,
   formatDecisionHistorySummaryRows,
   summarizeDecisionHistory,
   toDecisionHistorySummaryRow
@@ -687,5 +688,124 @@ describe("decision reporting", () => {
     expect(analytics.liquiditySemanticsDelta.positiveCount).toBe(1);
     expect(analytics.liquiditySemanticsDelta.negativeCount).toBe(1);
     expect(JSON.stringify(analytics)).not.toContain("rawLogs");
+  });
+
+  it("formats empty analytics cleanly", () => {
+    const analytics = aggregateDecisionSummaryAnalytics([]);
+    const text = formatDecisionSummaryAnalytics(analytics);
+    expect(text).toBe("decision_analytics: empty");
+  });
+
+  it("formats populated analytics in compact deterministic form", () => {
+    const rows = summarizeDecisionHistory([
+      makeDecision({
+        action: "rejected_risk",
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["reason_a"],
+          flags: ["risk_flag_1"]
+        }),
+        hardFilter: makeHardFilter({
+          flags: ["hard_flag_1"]
+        }),
+        score: makeScore({
+          liquiditySemanticsAdjustment: -2
+        }),
+        policyExplainability: {
+          scoringAdjustments: {
+            liquiditySemanticsDelta: -2
+          },
+          riskSignals: {
+            hardFilterFlags: ["hard_flag_1"],
+            riskFlags: ["risk_flag_1"]
+          },
+          gatingOutcome: {
+            action: "rejected_risk",
+            kind: "hard_block",
+            blockStage: "risk",
+            blockReasons: [{ source: "risk", message: "reason_a" }]
+          }
+        }
+      }),
+      makeDecision({
+        action: "executed",
+        score: makeScore({
+          liquiditySemanticsAdjustment: 1
+        }),
+        policyExplainability: {
+          scoringAdjustments: {
+            liquiditySemanticsDelta: 1
+          },
+          riskSignals: {
+            hardFilterFlags: ["hard_flag_2"],
+            riskFlags: []
+          },
+          gatingOutcome: {
+            action: "executed",
+            kind: "caution_only",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      }),
+      makeDecision({
+        action: "rejected_risk",
+        risk: makeRisk({
+          allowed: false,
+          reasons: ["reason_b"],
+          flags: ["risk_flag_2"]
+        }),
+        score: makeScore({
+          liquiditySemanticsAdjustment: 0
+        }),
+        policyExplainability: {
+          scoringAdjustments: {
+            liquiditySemanticsDelta: 0
+          },
+          riskSignals: {
+            hardFilterFlags: [],
+            riskFlags: ["risk_flag_2"]
+          },
+          gatingOutcome: {
+            action: "rejected_risk",
+            kind: "hard_block",
+            blockStage: "risk",
+            blockReasons: [{ source: "risk", message: "reason_b" }]
+          }
+        }
+      }),
+      makeDecision({
+        action: "execution_failed",
+        risk: makeRisk({
+          flags: ["risk_flag_3"]
+        }),
+        policyExplainability: {
+          scoringAdjustments: {},
+          riskSignals: {
+            hardFilterFlags: [],
+            riskFlags: ["risk_flag_3"]
+          },
+          gatingOutcome: {
+            action: "execution_failed",
+            kind: "caution_only",
+            blockStage: "none",
+            blockReasons: []
+          }
+        }
+      })
+    ]);
+
+    const analytics = aggregateDecisionSummaryAnalytics(rows, 5);
+    const text = formatDecisionSummaryAnalytics(analytics);
+
+    expect(text).toContain("total=4");
+    expect(text).toContain("actions: executed=1 execution_failed=1 rejected_hard=0 rejected_risk=2");
+    expect(text).toContain("gating: clear=0 caution_only=2 hard_block=2");
+    expect(text).toContain("block_stages: none=2 hard_filter=0 risk=2");
+    expect(text).toContain("top_reasons:");
+    expect(text).toContain("hard_flags:");
+    expect(text).toContain("risk_flags:");
+    expect(text).toContain("liq_delta:");
+    expect(text).not.toContain("rawLogs");
   });
 });

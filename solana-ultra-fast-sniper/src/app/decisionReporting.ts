@@ -348,6 +348,52 @@ export function aggregateDecisionSummaryAnalytics(
   };
 }
 
+function formatTopReasonEntries(
+  items: DecisionSummaryAnalytics["topPrimaryGatingReasons"],
+  topN: number
+): string {
+  const scoped = items.slice(0, Math.max(0, topN));
+  if (scoped.length === 0) {
+    return "-";
+  }
+  return scoped.map((item) => `${item.reason}(${item.count})`).join("; ");
+}
+
+function formatTopFlagEntries(
+  items: Array<{ flag: string; count: number }>,
+  topN: number
+): string {
+  const scoped = items.slice(0, Math.max(0, topN));
+  if (scoped.length === 0) {
+    return "-";
+  }
+  return scoped.map((item) => `${item.flag}(${item.count})`).join("; ");
+}
+
+function formatDeltaMetric(value: number | undefined): string {
+  return value === undefined ? "n/a" : value.toFixed(3);
+}
+
+export function formatDecisionSummaryAnalytics(
+  analytics: DecisionSummaryAnalytics,
+  topN = 3
+): string {
+  if (analytics.totalRows === 0) {
+    return "decision_analytics: empty";
+  }
+
+  return [
+    `total=${analytics.totalRows}`,
+    `actions: executed=${analytics.countsByAction.executed} execution_failed=${analytics.countsByAction.execution_failed} rejected_hard=${analytics.countsByAction.rejected_hard} rejected_risk=${analytics.countsByAction.rejected_risk}`,
+    `gating: clear=${analytics.countsByGatingOutcomeKind.clear} caution_only=${analytics.countsByGatingOutcomeKind.caution_only} hard_block=${analytics.countsByGatingOutcomeKind.hard_block}`,
+    `block_stages: none=${analytics.countsByBlockStage.none} hard_filter=${analytics.countsByBlockStage.hard_filter} risk=${analytics.countsByBlockStage.risk}`,
+    `top_reasons: ${formatTopReasonEntries(analytics.topPrimaryGatingReasons, topN)}`,
+    `hard_flags: ${formatTopFlagEntries(analytics.topHardFilterFlags, topN)}`,
+    `risk_flags: ${formatTopFlagEntries(analytics.topRiskFlags, topN)}`,
+    `liq_delta: +=${analytics.liquiditySemanticsDelta.positiveCount} -=${analytics.liquiditySemanticsDelta.negativeCount} zero_or_missing=${analytics.liquiditySemanticsDelta.zeroOrMissingCount} avg=${formatDeltaMetric(analytics.liquiditySemanticsDelta.averageDelta)} min=${formatDeltaMetric(analytics.liquiditySemanticsDelta.minDelta)} max=${formatDeltaMetric(analytics.liquiditySemanticsDelta.maxDelta)}`
+  ].join("\n");
+}
+
 export function formatDecisionHistorySummaryRows(
   rows: DecisionHistorySummaryRow[]
 ): string {

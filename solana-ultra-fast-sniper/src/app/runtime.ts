@@ -33,6 +33,7 @@ import type { TelegramControlHandlers } from "../telegram/commands.js";
 import {
   aggregateDecisionSummaryAnalytics,
   filterDecisionHistorySummaries,
+  formatDecisionSummaryAnalytics,
   formatDecisionHistorySummaryRows,
   summarizeDecisionHistory,
   type DecisionSummaryAnalytics,
@@ -373,6 +374,13 @@ export class AppRuntime {
   ): Promise<DecisionSummaryAnalytics> {
     const rows = await this.getRecentDecisionSummaryExport(query);
     return aggregateDecisionSummaryAnalytics(rows);
+  }
+
+  async getDecisionSummaryAnalyticsText(
+    query: DecisionSummaryExportQuery = {}
+  ): Promise<string> {
+    const analytics = await this.getDecisionSummaryAnalytics(query);
+    return formatDecisionSummaryAnalytics(analytics);
   }
 
   getSafeConfigText(): string {
