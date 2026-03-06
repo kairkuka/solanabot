@@ -89,10 +89,106 @@ Status snapshot:
 npm run status
 ```
 
+Decision analytics (legacy direct command):
+
+```bash
+npm run decision:analytics --
+```
+
+Decision export (legacy direct command):
+
+```bash
+npm run decision:export --
+```
+
+Unified operator reporting CLI:
+
+```bash
+npm run ops:report -- summary
+```
+
 Tests:
 
 ```bash
 npm test
+```
+
+## Operator Reporting CLI
+
+Local operator reporting is available without Telegram.
+
+### Commands
+
+- `npm run decision:analytics -- [filters]`
+  - Prints compact analytics text.
+- `npm run decision:export -- [filters]`
+  - Prints compact decision rows.
+- `npm run ops:report -- summary`
+  - Prints subcommand help and examples.
+- `npm run ops:report -- analytics [filters]`
+  - Same analytics path as `decision:analytics`.
+- `npm run ops:report -- export [filters]`
+  - Same export path as `decision:export`.
+- `npm run ops:report -- health`
+  - Prints runtime health snapshot as JSON.
+- `npm run ops:report -- config`
+  - Prints safe config output (no secrets).
+
+### Required local env
+
+Runtime config validation requires these values to be set:
+
+- `RPC_HTTP_URL`
+- `RPC_WS_URL`
+- `JUPITER_BASE_URL`
+
+Example one-shot invocation:
+
+```bash
+RPC_HTTP_URL=http://127.0.0.1:8899 \
+RPC_WS_URL=ws://127.0.0.1:8900 \
+JUPITER_BASE_URL=https://quote-api.jup.ag \
+npm run ops:report -- analytics
+```
+
+### Filter reference (analytics/export)
+
+- `action=` (supports single or comma-separated values)
+  - `rejected_hard`, `rejected_risk`, `executed`, `execution_failed`
+- `gating=` or `gatingOutcomeKind=`
+  - `clear`, `caution_only`, `hard_block`
+- `block=` or `blockStage=`
+  - `none`, `hard_filter`, `risk`
+- `mint=` (single or comma-separated mints)
+- `limit=` (positive integer)
+- `from=` (timestamp in ms)
+- `to=` (timestamp in ms)
+
+Examples:
+
+```bash
+npm run ops:report -- analytics action=rejected_risk
+npm run ops:report -- export limit=10
+npm run decision:analytics -- gating=hard_block from=1735603200000 to=1735689600000
+npm run decision:export -- action=executed,rejected_risk block=risk
+```
+
+### Output behavior
+
+- Analytics empty state: `decision_analytics: empty`
+- Export empty state: `No candidate decisions yet`
+- Invalid filters: CLI prints `Invalid filters: ...` plus usage help for the command.
+- Unknown `ops:report` subcommand: CLI prints subcommand help block.
+
+### Typical operator flows
+
+```bash
+npm run ops:report -- summary
+npm run ops:report -- analytics
+npm run ops:report -- analytics action=rejected_risk
+npm run ops:report -- export limit=10
+npm run ops:report -- health
+npm run ops:report -- config
 ```
 
 ## Telegram commands
