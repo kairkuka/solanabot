@@ -172,9 +172,20 @@ export class StrategyPipeline {
       maxDevAllocationPct: this.deps.config.hardMaxDevAllocationPct,
       maxTop10Pct: this.deps.config.hardMaxTop10Pct,
       minFirstBuyers: this.deps.config.hardMinFirstBuyers,
+      liquiditySemantics,
       nowMs
     });
     latencyTracker.markFiltered();
+
+    if (hardFilter.flags.length > 0) {
+      this.deps.logger.info(
+        {
+          candidateId: workingCandidate.candidateId,
+          flags: hardFilter.flags
+        },
+        "Hard-filter caution flags"
+      );
+    }
 
     if (!hardFilter.passed) {
       const decision: CandidateDecisionRecord = {
@@ -294,7 +305,25 @@ export class StrategyPipeline {
       );
     }
 
+    if (risk.flags.length > 0 && risk.allowed) {
+      this.deps.logger.info(
+        {
+          candidateId: workingCandidate.candidateId,
+          flags: risk.flags
+        },
+        "Risk caution flags"
+      );
+    }
+
     if (!risk.allowed) {
+      this.deps.logger.warn(
+        {
+          candidateId: workingCandidate.candidateId,
+          reasons: risk.reasons,
+          flags: risk.flags
+        },
+        "Candidate blocked before execution"
+      );
       const decision: CandidateDecisionRecord = {
         candidate: workingCandidate,
         enrichment,

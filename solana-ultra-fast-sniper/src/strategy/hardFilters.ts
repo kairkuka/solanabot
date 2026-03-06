@@ -1,5 +1,12 @@
-import type { HardFilterReason, HardFilterResult, CandidateToken, CreatorStats } from "../core/types.js";
+import type {
+  HardFilterReason,
+  HardFilterResult,
+  CandidateToken,
+  CreatorStats,
+  NormalizedLiquiditySemantics
+} from "../core/types.js";
 import { isCreatorOnCooldown } from "./creatorReputation.js";
+import { buildLiquiditySemanticsFlags } from "./liquiditySemanticsPolicy.js";
 import { evaluateSellability } from "./sellability.js";
 
 export interface HardFilterInput {
@@ -10,6 +17,7 @@ export interface HardFilterInput {
   maxDevAllocationPct: number;
   maxTop10Pct: number;
   minFirstBuyers: number;
+  liquiditySemantics?: NormalizedLiquiditySemantics | undefined;
   nowMs: number;
 }
 
@@ -20,6 +28,7 @@ function pushReason(reasons: HardFilterReason[], code: HardFilterReason["code"],
 export function runHardFilters(input: HardFilterInput): HardFilterResult {
   const { candidate } = input;
   const reasons: HardFilterReason[] = [];
+  const flags = buildLiquiditySemanticsFlags(input.liquiditySemantics);
 
   if (candidate.mint.startsWith("unknown:") || candidate.creator === "unknown") {
     pushReason(reasons, "invalid_candidate", "Required fields were not parsed from source event");
@@ -86,6 +95,7 @@ export function runHardFilters(input: HardFilterInput): HardFilterResult {
   return {
     passed: reasons.length === 0,
     reasons,
+    flags,
     checkedAt: input.nowMs
   };
 }

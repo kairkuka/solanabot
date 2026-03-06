@@ -175,4 +175,160 @@ describe("risk engine", () => {
     expect(result.allowed).toBe(true);
     expect(result.flags).toContain("liquidity_single_signal_medium_confidence");
   });
+
+  it("blocks live trading when liquidity semantics are divergent and low confidence", () => {
+    const result = evaluateRisk({
+      mode: "live",
+      enableLiveTrading: true,
+      openPositions: 0,
+      maxOpenPositions: 5,
+      dailyRealizedLossUsd: 0,
+      maxDailyLossUsd: 10,
+      buySizeUsd: 2,
+      minViableTradeUsd: 0.5,
+      stopLossPct: 20,
+      maxPerTradeLossUsd: 5,
+      requiredSlippageBps: 100,
+      maxSlippageBps: 200,
+      estimatedPriceImpactBps: 60,
+      maxPriceImpactBps: 300,
+      liquiditySemantics: makeLiquiditySemantics({
+        signalAgreement: "divergent",
+        confidence: "low"
+      }),
+      consecutiveExecutionFailures: 0,
+      cooldownAfterFailures: 3,
+      nowMs: Date.now()
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.reasons.join(" ")).toContain("divergent liquidity semantics with low confidence");
+    expect(result.flags).toContain("liquidity_signal_divergent");
+  });
+
+  it("does not auto-block live trading for unavailable semantics under healthy execution conditions", () => {
+    const result = evaluateRisk({
+      mode: "live",
+      enableLiveTrading: true,
+      openPositions: 0,
+      maxOpenPositions: 5,
+      dailyRealizedLossUsd: 0,
+      maxDailyLossUsd: 10,
+      buySizeUsd: 2,
+      minViableTradeUsd: 0.5,
+      stopLossPct: 20,
+      maxPerTradeLossUsd: 5,
+      requiredSlippageBps: 90,
+      maxSlippageBps: 200,
+      estimatedPriceImpactBps: 120,
+      maxPriceImpactBps: 300,
+      liquiditySemantics: makeLiquiditySemantics({
+        liquiditySignalKind: "unavailable",
+        signalAgreement: "unavailable",
+        confidence: "unavailable",
+        launchMechanism: "unknown",
+        poolMechanism: "unknown",
+        normalizedLiquiditySol: undefined
+      }),
+      consecutiveExecutionFailures: 0,
+      cooldownAfterFailures: 3,
+      nowMs: Date.now()
+    });
+
+    expect(result.allowed).toBe(true);
+    expect(result.flags).toContain("liquidity_semantics_unavailable");
+    expect(result.reasons.join(" ")).not.toContain("liquidity semantics unavailable under weak execution conditions");
+  });
+
+  it("blocks live trading when unavailable semantics combine with weak execution conditions", () => {
+    const result = evaluateRisk({
+      mode: "live",
+      enableLiveTrading: true,
+      openPositions: 0,
+      maxOpenPositions: 5,
+      dailyRealizedLossUsd: 0,
+      maxDailyLossUsd: 10,
+      buySizeUsd: 2,
+      minViableTradeUsd: 0.5,
+      stopLossPct: 20,
+      maxPerTradeLossUsd: 5,
+      requiredSlippageBps: 175,
+      maxSlippageBps: 200,
+      estimatedPriceImpactBps: 120,
+      maxPriceImpactBps: 300,
+      liquiditySemantics: makeLiquiditySemantics({
+        liquiditySignalKind: "unavailable",
+        signalAgreement: "unavailable",
+        confidence: "unavailable",
+        launchMechanism: "unknown",
+        poolMechanism: "unknown",
+        normalizedLiquiditySol: undefined
+      }),
+      consecutiveExecutionFailures: 0,
+      cooldownAfterFailures: 3,
+      nowMs: Date.now()
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.reasons.join(" ")).toContain("liquidity semantics unavailable under weak execution conditions");
+  });
+
+  it("blocks live trading when divergent semantics combine with elevated price impact", () => {
+    const result = evaluateRisk({
+      mode: "live",
+      enableLiveTrading: true,
+      openPositions: 0,
+      maxOpenPositions: 5,
+      dailyRealizedLossUsd: 0,
+      maxDailyLossUsd: 10,
+      buySizeUsd: 2,
+      minViableTradeUsd: 0.5,
+      stopLossPct: 20,
+      maxPerTradeLossUsd: 5,
+      requiredSlippageBps: 100,
+      maxSlippageBps: 200,
+      estimatedPriceImpactBps: 225,
+      maxPriceImpactBps: 300,
+      liquiditySemantics: makeLiquiditySemantics({
+        signalAgreement: "divergent",
+        confidence: "medium"
+      }),
+      consecutiveExecutionFailures: 0,
+      cooldownAfterFailures: 3,
+      nowMs: Date.now()
+    });
+
+    expect(result.allowed).toBe(false);
+    expect(result.reasons.join(" ")).toContain("divergent liquidity semantics with elevated price impact");
+  });
+
+  it("keeps strong aligned high-confidence semantics non-blocking in live mode", () => {
+    const result = evaluateRisk({
+      mode: "live",
+      enableLiveTrading: true,
+      openPositions: 0,
+      maxOpenPositions: 5,
+      dailyRealizedLossUsd: 0,
+      maxDailyLossUsd: 10,
+      buySizeUsd: 2,
+      minViableTradeUsd: 0.5,
+      stopLossPct: 20,
+      maxPerTradeLossUsd: 5,
+      requiredSlippageBps: 100,
+      maxSlippageBps: 200,
+      estimatedPriceImpactBps: 80,
+      maxPriceImpactBps: 300,
+      liquiditySemantics: makeLiquiditySemantics({
+        liquiditySignalKind: "combined",
+        signalAgreement: "aligned",
+        confidence: "high"
+      }),
+      consecutiveExecutionFailures: 0,
+      cooldownAfterFailures: 3,
+      nowMs: Date.now()
+    });
+
+    expect(result.allowed).toBe(true);
+    expect(result.reasons).toHaveLength(0);
+  });
 });

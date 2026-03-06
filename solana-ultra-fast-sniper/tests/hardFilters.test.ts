@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { CandidateToken, CreatorStats } from "../src/core/types.js";
+import type {
+  CandidateToken,
+  CreatorStats,
+  NormalizedLiquiditySemantics
+} from "../src/core/types.js";
 import { runHardFilters } from "../src/strategy/hardFilters.js";
 
 function candidate(overrides: Partial<CandidateToken> = {}): CandidateToken {
@@ -24,6 +28,18 @@ function candidate(overrides: Partial<CandidateToken> = {}): CandidateToken {
   };
 }
 
+function semantics(overrides: Partial<NormalizedLiquiditySemantics> = {}): NormalizedLiquiditySemantics {
+  return {
+    normalizedLiquiditySol: 25,
+    liquiditySignalKind: "combined",
+    signalAgreement: "aligned",
+    confidence: "high",
+    launchMechanism: "bonding_curve",
+    poolMechanism: "bonding_curve_pool",
+    ...overrides
+  };
+}
+
 describe("runHardFilters", () => {
   it("passes a valid candidate", () => {
     const result = runHardFilters({
@@ -38,6 +54,8 @@ describe("runHardFilters", () => {
 
     expect(result.passed).toBe(true);
     expect(result.reasons).toHaveLength(0);
+    expect(result.flags).toHaveLength(1);
+    expect(result.flags).toContain("liquidity_semantics_unavailable");
   });
 
   it("rejects duplicate mint and blacklisted creator", () => {
@@ -73,6 +91,29 @@ describe("runHardFilters", () => {
         "insufficient_liquidity",
         "not_sellable"
       ])
+    );
+    expect(result.flags).toContain("liquidity_semantics_unavailable");
+  });
+
+  it("surfaces liquidity semantics caution flags without blocking by itself", () => {
+    const result = runHardFilters({
+      candidate: candidate(),
+      duplicateMint: false,
+      minLiquiditySol: 10,
+      maxDevAllocationPct: 20,
+      maxTop10Pct: 70,
+      minFirstBuyers: 10,
+      liquiditySemantics: semantics({
+        signalAgreement: "divergent",
+        confidence: "low"
+      }),
+      nowMs: Date.now()
+    });
+
+    expect(result.passed).toBe(true);
+    expect(result.reasons).toHaveLength(0);
+    expect(result.flags).toEqual(
+      expect.arrayContaining(["liquidity_signal_divergent", "liquidity_confidence_low"])
     );
   });
 });

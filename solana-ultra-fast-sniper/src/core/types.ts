@@ -61,6 +61,7 @@ export interface HardFilterReason {
 export interface HardFilterResult {
   passed: boolean;
   reasons: HardFilterReason[];
+  flags: string[];
   checkedAt: number;
 }
 
